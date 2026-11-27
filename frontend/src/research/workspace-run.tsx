@@ -275,11 +275,24 @@ export function ResearchReportPage() {
           <section className="panel">
             <div className="workspace-section-heading">
               <h2>多智能体共识与分歧收敛指标</h2>
-              <span className={`pill ${consensusQuery.data.safety_veto_applied ? 'status-failed' : 'status-completed'}`}>
+              <span
+                className={`pill ${
+                  consensusQuery.data.safety_veto_applied
+                    ? 'status-failed'
+                    : consensusQuery.data.converged === null
+                      ? 'soft'
+                      : consensusQuery.data.converged
+                        ? 'status-completed'
+                        : 'status-warning'
+                }`}
+              >
                 {consensusQuery.data.safety_veto_applied
                   ? '安全门控已否决（共识度归零）'
-                  : consensusQuery.data.converged === null ? '有效意见不足两份'
-                    : consensusQuery.data.converged ? '意见已收敛' : '专科意见有分歧'}
+                  : consensusQuery.data.converged === null
+                    ? '不适用（有效意见不足两份）'
+                    : consensusQuery.data.converged
+                      ? '意见已收敛'
+                      : '专科意见有分歧'}
               </span>
             </div>
             <dl className="workspace-factbar">
@@ -288,18 +301,38 @@ export function ResearchReportPage() {
                 <dd>{consensusQuery.data.initial_entropy.toFixed(3)} → {consensusQuery.data.final_entropy.toFixed(3)}（ΔH {consensusQuery.data.entropy_reduction >= 0 ? `-${consensusQuery.data.entropy_reduction.toFixed(3)}` : `+${Math.abs(consensusQuery.data.entropy_reduction).toFixed(3)}`}）</dd>
               </div>
               <div>
-                <dt>证据引用 Jaccard 重合度</dt>
-                <dd>{consensusQuery.data.evidence_jaccard_mean === null ? '无可比专科对' : `${(consensusQuery.data.evidence_jaccard_mean * 100).toFixed(1)}%`}</dd>
+                <dt>当前有效证据 Jaccard</dt>
+                <dd>
+                  {consensusQuery.data.evidence_jaccard_mean === null
+                    ? '不适用（无可比专科对）'
+                    : `${(consensusQuery.data.evidence_jaccard_mean * 100).toFixed(1)}%${consensusQuery.data.evidence_pair_count !== undefined ? `（${consensusQuery.data.evidence_pair_count} 对）` : ''}`}
+                </dd>
               </div>
               <div>
-                <dt>结构化断言一致率</dt>
-                <dd>{consensusQuery.data.claim_agreement_rate === null ? '无可比断言对' : `${(consensusQuery.data.claim_agreement_rate * 100).toFixed(1)}%`}</dd>
+                <dt>当前有效断言一致率</dt>
+                <dd>
+                  {consensusQuery.data.claim_agreement_rate === null
+                    ? '不适用（无可比断言对）'
+                    : `${(consensusQuery.data.claim_agreement_rate * 100).toFixed(1)}%${consensusQuery.data.matched_claim_pairs !== undefined && consensusQuery.data.comparable_claim_pairs !== undefined ? `（${consensusQuery.data.matched_claim_pairs}/${consensusQuery.data.comparable_claim_pairs}）` : ''}`}
+                </dd>
               </div>
               <div>
                 <dt>置信加权门控共识度 C</dt>
                 <dd>{consensusQuery.data.consensus_score.toFixed(3)}（意见修订 {consensusQuery.data.opinions_revised_count} 次）</dd>
               </div>
             </dl>
+            <p className="muted">
+              主指标与冲突检测共用截至截点的当前有效事实选择逻辑，避免跨日正常状态更新被误计为分歧。
+              {consensusQuery.data.historical_trajectory_claim_agreement_rate !== undefined && (
+                <>
+                  {' '}全轨迹含历史引用断言一致率：
+                  {consensusQuery.data.historical_trajectory_claim_agreement_rate === null
+                    ? '不适用'
+                    : `${(consensusQuery.data.historical_trajectory_claim_agreement_rate * 100).toFixed(1)}%${consensusQuery.data.historical_trajectory_matched_claim_pairs !== undefined && consensusQuery.data.historical_trajectory_comparable_claim_pairs !== undefined ? `（${consensusQuery.data.historical_trajectory_matched_claim_pairs}/${consensusQuery.data.historical_trajectory_comparable_claim_pairs}）` : ''}`}
+                  。
+                </>
+              )}
+            </p>
           </section>
         )}
         {temporalAuditQuery.data && (

@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { jumpResults } from '../console/navigation';
 import { researchKeys } from './query-keys';
-import { ablationMatrixSchema, agreementReportSchema, annotationSchema, blindMaterialSchema, attachmentSchema, consensusMetricsSchema, dataCapabilitySchema, imagingPipelineSchema, libraryEvaluationSchema, longitudinalDynamicsSchema, routingModeSchema, temporalAuditSchema, workflowPlanSchema } from './schemas';
+import { ablationMatrixSchema, agreementReportSchema, annotationSchema, blindMaterialSchema, attachmentSchema, consensusMetricsSchema, dataCapabilitySchema, imagingPipelineSchema, libraryEvaluationSchema, longitudinalDynamicsSchema, reportSchema, routingModeSchema, temporalAuditSchema, workflowPlanSchema } from './schemas';
+import contract from '../../tests/fixtures/research-contract.json';
 import { toggleCutoffTrigger } from './workspace-case';
 import { computeSlideDirection } from './workspace-controls';
 import {
@@ -416,5 +417,83 @@ describe('workflow designer, imaging pipeline, and ablation schemas', () => {
       }],
     });
     expect(dyn.adaptive_risk_escalations).toBe(1);
+  });
+
+  it('validates PR3 current-effective vs historical consensus payloads, null denominators, and archived reports', () => {
+    const g01Consensus = consensusMetricsSchema.parse({
+      run_id: 'g01_archived_initial_replay',
+      case_id: 'LUNG-SYN-001',
+      case_version: 1,
+      trigger_event_id: 'E003',
+      routing_mode: 'event',
+      fact_selection_scope: 'current_effective',
+      current_effective_evidence_count: 5,
+      initial_entropy: 0.0,
+      final_entropy: 0.0,
+      entropy_reduction: 0.0,
+      opinions_revised_count: 0,
+      converged: true,
+      coverage_ratio: 1.0,
+      evidence_jaccard_mean: 0.8,
+      evidence_pair_count: 1,
+      claim_agreement_rate: 1.0,
+      comparable_claim_pairs: 4,
+      matched_claim_pairs: 4,
+      unique_cited_evidence_count: 7,
+      unique_current_cited_evidence_count: 5,
+      evidence_utilization_rate: 1.0,
+      historical_trajectory_evidence_jaccard_mean: 0.7143,
+      historical_trajectory_evidence_pair_count: 1,
+      historical_trajectory_claim_agreement_rate: 0.625,
+      historical_trajectory_comparable_claim_pairs: 8,
+      historical_trajectory_matched_claim_pairs: 5,
+      consensus_score: 1.0,
+      safety_veto_applied: false,
+      final_decision: 'READY_FOR_REVIEW',
+    });
+    expect(g01Consensus.claim_agreement_rate).toBe(1.0);
+    expect(g01Consensus.historical_trajectory_claim_agreement_rate).toBe(0.625);
+
+    const zeroDenom = consensusMetricsSchema.parse({
+      run_id: 'run_single_agent',
+      case_id: 'LUNG-SYN-001',
+      case_version: 1,
+      trigger_event_id: 'E006',
+      routing_mode: 'event',
+      fact_selection_scope: 'current_effective',
+      current_effective_evidence_count: 2,
+      initial_entropy: 0.0,
+      final_entropy: 0.0,
+      entropy_reduction: 0.0,
+      opinions_revised_count: 0,
+      converged: null,
+      coverage_ratio: 1.0,
+      evidence_jaccard_mean: null,
+      evidence_pair_count: 0,
+      claim_agreement_rate: null,
+      comparable_claim_pairs: 0,
+      matched_claim_pairs: 0,
+      unique_cited_evidence_count: 2,
+      unique_current_cited_evidence_count: 2,
+      evidence_utilization_rate: 1.0,
+      historical_trajectory_evidence_jaccard_mean: null,
+      historical_trajectory_evidence_pair_count: 0,
+      historical_trajectory_claim_agreement_rate: null,
+      historical_trajectory_comparable_claim_pairs: 0,
+      historical_trajectory_matched_claim_pairs: 0,
+      consensus_score: 1.0,
+      safety_veto_applied: false,
+      final_decision: 'READY_FOR_REVIEW',
+    });
+    expect(zeroDenom.converged).toBeNull();
+    expect(zeroDenom.claim_agreement_rate).toBeNull();
+
+    // Legacy archived report without model_configuration or unplaced_records remains readable
+    const legacyReport = structuredClone(contract.report) as Record<string, unknown>;
+    delete legacyReport.model_configuration;
+    const legacySnapshot = legacyReport.case_snapshot as Record<string, unknown>;
+    delete legacySnapshot.unplaced_records;
+    delete legacySnapshot.data_notes;
+    expect(reportSchema.parse(legacyReport).model_configuration).toEqual([]);
   });
 });

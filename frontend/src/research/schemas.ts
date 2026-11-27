@@ -8,15 +8,15 @@ export const factsSchema = z.record(z.string(), scalarSchema);
 export const clinicalEventSchema = z.object({
   event_id: z.string(), occurred_at: z.string(), event_type: eventTypeSchema,
   title: z.string(), facts: factsSchema, source: z.string(), source_record_id: z.string().nullable(),
-  synthetic_extension: z.boolean(), confidence: z.string(), introduced_in_version: z.number().int(),
+  synthetic_extension: z.boolean(), confidence: z.string(), introduced_in_version: z.number().int().default(1),
   original_timestamp: z.string().nullable().optional(), source_record_locator: z.string().nullable().optional(),
   source_fields: z.record(z.string(), z.string()).default({}), time_note: z.string().nullable().optional(),
 });
 export const caseSchema = z.object({
-  case_id: z.string(), title: z.string(), disease: z.string(), case_kind: z.enum(['synthetic', 'public_research', 'mixed']),
+  case_id: z.string(), title: z.string(), disease: z.string(), case_kind: z.enum(['synthetic', 'public_research', 'mixed']).default('synthetic'),
   version: z.number().int().positive(), patient: z.object({ age: z.number(), sex: z.string() }),
   current_question: z.string().nullable(), timeline: z.array(clinicalEventSchema),
-  provenance: z.array(z.object({ source_name: z.string(), source_url: z.string().nullable(), dataset_version: z.string(), license: z.string(), synthetic: z.boolean(),
+  provenance: z.array(z.object({ source_name: z.string(), source_url: z.string().nullable().optional().default(null), dataset_version: z.string(), license: z.string(), synthetic: z.boolean(),
     artifact_sha256: z.string().nullable().optional(), artifact_name: z.string().nullable().optional(),
     mapping_version: z.string().nullable().optional(), citation: z.string().nullable().optional() })),
   unplaced_records: z.array(z.object({ record_id: z.string(), title: z.string(), facts: factsSchema,
@@ -36,7 +36,10 @@ export const opinionSchema = z.object({
   evidence_ids: z.array(z.string()), evidence_refs: z.array(evidenceSchema),
   claims: z.array(z.object({ fact_key: z.string(), value: scalarSchema, evidence_id: z.string() })),
   missing_information: z.array(z.string()), confidence: z.enum(['low', 'medium', 'high']),
-  model_info: z.object({ provider: z.string(), model: z.string(), prompt_version: z.string(), attempts: z.number().int(), prompt_tokens: z.number().nullable(), completion_tokens: z.number().nullable() }),
+  model_info: z.object({
+    provider: z.string(), model: z.string(), prompt_version: z.string(), attempts: z.number().int(),
+    prompt_tokens: z.number().nullable().default(null), completion_tokens: z.number().nullable().default(null),
+  }),
 });
 export const routingSchema = z.object({
   strategy_version: z.string(), trigger_event_id: z.string(), selected_agents: z.array(roleSchema), skipped_agents: z.array(roleSchema),
@@ -554,6 +557,8 @@ export const consensusMetricsSchema = z.object({
   case_version: z.number().int(),
   trigger_event_id: z.string(),
   routing_mode: routingModeSchema,
+  fact_selection_scope: z.literal('current_effective').optional(),
+  current_effective_evidence_count: z.number().int().nonnegative().optional(),
   initial_entropy: z.number(),
   final_entropy: z.number(),
   entropy_reduction: z.number(),
@@ -566,7 +571,13 @@ export const consensusMetricsSchema = z.object({
   comparable_claim_pairs: z.number().int().nonnegative().optional(),
   matched_claim_pairs: z.number().int().nonnegative().optional(),
   unique_cited_evidence_count: z.number().int(),
+  unique_current_cited_evidence_count: z.number().int().nonnegative().optional(),
   evidence_utilization_rate: z.number(),
+  historical_trajectory_evidence_jaccard_mean: z.number().nullable().optional(),
+  historical_trajectory_evidence_pair_count: z.number().int().nonnegative().optional(),
+  historical_trajectory_claim_agreement_rate: z.number().nullable().optional(),
+  historical_trajectory_comparable_claim_pairs: z.number().int().nonnegative().optional(),
+  historical_trajectory_matched_claim_pairs: z.number().int().nonnegative().optional(),
   consensus_score: z.number(),
   safety_veto_applied: z.boolean(),
   final_decision: decisionSchema,
