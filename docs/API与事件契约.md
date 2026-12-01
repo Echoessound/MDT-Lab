@@ -20,6 +20,7 @@
 | POST | `/cases/{case_id}/events` | 追加合成事件并返回新版本，201 |
 | GET | `/cases/{case_id}/routing?trigger_event_id=E002&version=1&routing_mode=event` | 所选事件与版本的路由预览 |
 | GET | `/cases/{case_id}/workflow-plan` | 依据可见证据生成审阅计划、建议分工及可追溯补齐建议。实际执行的角色由 routing 接口给出。 |
+| GET | `/cases/{case_id}/longitudinal-dynamics` | 计算病例全时间轴截点的事件路由、风险自适应路由与固定全员轨迹对照及状态转移次数。 |
 | GET | `/cases/{case_id}/imaging` | 截点内的影像登记、来源列、证据编号及记录矛盾。仅有事件元数据时，像素质控状态为 `not_assessed`，DICOM、组学、分割与评分为 `null`。 |
 | GET | `/cases/{case_id}/ablation` | 执行 `mock-matrix-v2` 标准规则对照，返回 B0–B3、A1–A4 的方法条件、实际调用和标签。 |
 | POST | `/cases/{case_id}/auto-enrich` | 按 `expected_version` 和可选 `trigger_event_id` 生成有证据依据的合成扩展版本，成功返回 201。 |
@@ -29,6 +30,7 @@
 | POST | `/runs/{run_id}/cancel` | 请求边界取消；结束或报告已保存时为 409 |
 | POST | `/runs/{run_id}/rerun` | 重用病例版本、触发事件和运行选项，新 ID 与 `source_run_id`，202 |
 | GET | `/runs/{run_id}/report` | 已保存报告；尚无报告为 409 |
+| GET | `/runs/{run_id}/consensus-metrics` | 基于报告与 `case_snapshot` 计算决策熵减、当前有效事实一致率、门控共识度及单独命名的全轨迹历史引用对照指标 |
 | GET | `/runs/{run_id}/report/download` | JSON 附件 |
 | GET | `/runs/{run_id}/audit?after_seq=0&limit=500` | 排他游标增量审计；limit 1–500 |
 | GET | `/runs/{run_id}/audit/download` | JSONL 附件，截到请求时快照的已提交末尾 |
@@ -66,7 +68,7 @@
 
 - `mode`：`mock` 或 `llm`。LLM 尚未配置时返回 409，不降级到 Mock。
 - `mock_scenario`：`standard`、`partial_failure`、`persistent_disagreement`、`invalid_evidence`。LLM 使用 `standard`；异常场景不能用于真实模型运行。
-- `routing_mode`：`event` 按触发类型调度，`fixed` 固定四角色。
+- `routing_mode`：`event` 按触发类型调度，`fixed` 固定四角色，`adaptive` 按纵向风险效用自适应调度。
 - 版本和触发事件必须存在；未知字段或非法值返回 422。达到任务上限返回 429。
 - `persistent_disagreement` 需要至少两名角色；只调度一名角色时运行以 `scenario_requires_multiple_agents` 失败。
 - 重跑固定原病例和运行选项，但 LLM 配置取重跑启动时的当前设置。运行和报告的 `model_configuration` 保留各角色非敏感参数快照；重跑不会恢复历史密钥或参数。
@@ -98,7 +100,7 @@ PUT 请求字段为 `provider`、`base_url`、`model`、`api_key`、`timeout_sec
 
 参数范围：超时 1–60 秒，temperature 0–2，最大输出 Token 128–8192。首次配置或更换地址必须提供密钥；同地址留空可保留该配置已有密钥；新增独立配置不复制默认或其他角色的密钥。GET 和 PUT 返回 `configured`、`has_api_key` 与非敏感参数，永不返回密钥。
 
-模型服务需支持 Chat Completions 的严格 JSON Schema、`temperature` 和 `max_tokens`。仅接受公开 HTTPS 目的地，不跟随重定向。每次请求至多重试一次；输出必须通过角色、结构和引用校验。连接测试可能产生实际费用，当前工程验收只使用模拟上游，未验证真实服务。
+模型服务需支持 Chat Completions 的严格 JSON Schema（或 DeepSeek 兼容端点所用的 `json_object` 模式）、`temperature` 和 `max_tokens`。仅接受公开 HTTPS 目的地，不跟随重定向。每次请求至多重试一次；输出必须通过角色、结构和引用校验。连接测试可能产生实际费用；自动化回归测试统一使用离线 `MockTransport`（0 次付费请求），另于 2026-11-25 归档了两次 `deepseek-flash` 小样本线上观测（共 22 次 HTTP 请求），而 PR3 修复后的门控与共识指标尚未执行真实服务线上复测。
 
 配置经加密持久保存，重启恢复；每个已接受运行冻结启动时配置。`configuration_source` 为 `agent` / `default` / `unconfigured`，`overridden` 表示是否独立覆盖。DELETE 角色配置恢复继承；DELETE 默认配置保留独立覆盖。只要本次选中角色有缺失，创建 LLM 运行即返回 409，尚未创建运行记录。清除设置不改变正在执行的运行。
 
@@ -245,3 +247,19 @@ Agent 群页复用真实 `/cases`、`/runs`、`/audit` 和 `/events`，展示特
 | `GET /api/v2/runs/{run_id}/temporal-audit` | 绕过运行引擎直接从原病例版本重建截点白名单，核查快照时间线、`unplaced_records`、证据注册表、意见引用、同日事件及研究问题未来日期。 |
 
 一致性响应中的 `rater_pair_agreement` 按固定双人组合返回三分类和逐专科 κ。每个共同标注截点在该组合的混淆矩阵中计一次，行和列依次对应 `annotators` 中的两位标注人。κ 的预期一致率取两位标注人各自类别比例乘积之和。当全队列涉及多个双人组合时，顶层保留按配对次数计算的原始一致率，顶层 `expected_agreement` 和 `cohens_kappa` 为 `null`。固定组合预期一致率等于 1 时，其 κ 也为 `null`。
+
+## 当前有效事实选择与信息可用时间后续契约说明
+
+### 1. 冲突检测与共识指标同源口径
+
+- **同源有效事实选择**：`engine.detect_conflicts` 与 `GET /api/v2/runs/{run_id}/consensus-metrics`（`consensus_metrics.compute_run_consensus_metrics`）共用 `engine.current_fact_records` / `current_fact_evidence_ids` / `select_current_claims` / `select_current_evidence_ids`。对于同一字段在历史截点前被后续日期更新或被同日显式 `supersedes_event_id` 替代的旧记录，允许意见继续在 `evidence_ids` 与 `claims` 中保留溯源，但不再作为“当前状态分歧”触发 `structured_fact_difference`，也不计入主共识一致率分母。
+- **真实同日矛盾与零可比较项语义**：若同一字段在最新日期存在多条相反记录且缺少有效的无环 `supersedes_event_id` 顺序，门控继续保留 `source_fact_conflict` / `structured_fact_difference` 并拦截为 `DEFER_DECISION`（`safety_veto_applied=true`、`consensus_score=0.0`）。当有效最终意见少于 2 份、或跨专科不存在共享当前有效字段/可比较引用对时，对应一致率或 Jaccard 指标返回 `null`（前端显示为“不适用”），绝不填充 `0` 或 `1`。
+- **历史全轨迹口径与已归档报告兼容性**：若需回顾意见中全部引用（含已替代的历史演变记录）的一致性，响应单独提供 `historical_trajectory_evidence_jaccard_mean`、`historical_trajectory_evidence_pair_count`、`historical_trajectory_claim_agreement_rate`、`historical_trajectory_comparable_claim_pairs`、`historical_trajectory_matched_claim_pairs` 与 `fact_selection_scope="current_effective"`。所有新字段在前端契约中保持向后兼容，已落盘的历史报告（含早期省略 `model_configuration` / `unplaced_records` 或保留旧误报 `DEFER_DECISION` 的归档报告）保持只读不改写，并可继续读取和计算当前口径共识指标。
+
+### 2. 信息可用时间的后续契约（`occurred_at` vs `available_at`）
+
+- **当前日粒度边界**：当前 `ClinicalEvent` 仅强制日期字段 `occurred_at`（`YYYY-MM-DD`），`original_timestamp` 与 `time_note` 仅作可选溯源附注。当同日存在多条记录且未声明 `supersedes_event_id` 时，运行截断按 `(occurred_at, event_id)` 确定技术回放序列，同时 `temporal_audit` 通过 `same_day_ordering_notice` 明确提示“同日次序未知，请人工复核临床先后关系”。无可用时间记录继续隔离在 `unplaced_records`，禁止进入模型提示与快照。
+- **后续向后兼容演进方向**：为防止“检查/采样虽发生在截点前（`occurred_at <= cutoff`），但结果签发或入库晚于决策时刻”的隐性时间泄漏，后续契约拟在 `ClinicalEvent` 上引入可选的 `available_at` 字段（支持 ISO-8601 日期或带时区时间戳），并在决策截点上定义 `decision_time`：
+  1. 若事件提供 `available_at`，则历史截点可见性须同时满足信息在决策时刻前已可用（`available_at <= decision_time`），而非仅看 `occurred_at`；
+  2. 若缺失 `available_at`（旧版数据与日粒度公开临床表），向后兼容沿用 `occurred_at <= cutoff` 与 `(occurred_at, event_id)` 排序，并继续保留同日多事件的“同日次序未知”提示；
+  3. 实际签发时间晚于 `decision_time` 的报告（如检查当日做完但数日后才签发判读）应在后续版本进入截点后屏蔽列表，并由独立时序审计器核验。

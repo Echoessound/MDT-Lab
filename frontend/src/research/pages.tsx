@@ -49,9 +49,9 @@ export function ResearchRoadmapPage() {
         <div className="workspace-section-heading">
           <div>
             <h2>总体开发进程与后续冲刺里程碑</h2>
-            <p className="muted">P0–P4 工程与评测底座已全部合入主干；后续重点推进 M1–M6 真实大模型取证、锁定队列双盲标注与毕业论文定稿。</p>
+            <p className="muted">P0–P4 基础工程与离线评测工作台已就绪，冲突检测与共识指标的有效事实同源对齐（PR3）及计量增补正在特性分支推进合流；后续重点推进修复后真实模型复验、开发集双盲仲裁与锁定留出集正式实验。</p>
           </div>
-          <span className="pill status-completed">平台底座已就绪</span>
+          <span className="pill status-completed">本地工作台已就绪</span>
         </div>
         <div className="roadmap-grid">
           <article className="roadmap-phase-card is-done">
@@ -75,8 +75,8 @@ export function ResearchRoadmapPage() {
               <span className="dag-step-num">M1 – M3</span>
               <span className="pill soft">第 1–4 周</span>
             </div>
-            <h3>真实模型 G01 联调、队列冻结与双盲仲裁</h3>
-            <p>运行 run_llm_benchmark.py 完成真实模型三场景联调，锁定 dev/test 病例族划分，完成双人独立盲标与争议仲裁金标准归档。</p>
+            <h3>真实模型 G01 复验、队列冻结与双盲仲裁</h3>
+            <p>已留存首轮 DeepSeek 三场景与单例复查线上观测及离线回放；待对修复后门控开展真实模型复验，并推进开发集双人独立盲标与争议仲裁金标准归档。</p>
           </article>
           <article className="roadmap-phase-card">
             <div className="pipeline-step-top">
@@ -93,7 +93,7 @@ export function ResearchRoadmapPage() {
         <h2>核心方法学与学术诚实边界</h2>
         <dl>
           <div><dt>纵向版本与时序截断</dt><dd>运行按所选版本、日期和事件编号冻结病程。无日期资料（unplaced_records）严格隔离于来源层，报告页内嵌独立重建核验器确保零未来泄漏。</dd></div>
-          <div><dt>有界协商与安全门控</dt><dd>仅针对存在分歧的专科启动单轮快照隔离协商；禁止多数票掩盖同日来源矛盾，任何未解分歧或越界证据引用均由门控拦截为暂缓判断。</dd></div>
+          <div><dt>有界协商与安全门控</dt><dd>冲突检测与报告页共识指标复用同一当前有效事实选择逻辑，避免跨日正常状态更新被误计为分歧；仅针对存在分歧的专科启动单轮快照隔离协商，保留同日未消解矛盾与同日次序未知提示，任何未解分歧或越界证据引用均由门控拦截为暂缓判断。</dd></div>
           <div><dt>科研审阅结果定位</dt><dd>最终标签（可进入资料复核 / 需要补充资料 / 暂缓判断）仅评价研究记录完备性与内部一致性，不构成临床诊断、治疗或处方建议。</dd></div>
         </dl>
       </section>

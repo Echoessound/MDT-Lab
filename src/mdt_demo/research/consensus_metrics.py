@@ -9,11 +9,14 @@ import math
 from .engine import (
     REQUIRED,
     ROUTES,
+    current_fact_evidence_ids,
     current_fact_records,
     current_fact_values,
     execute,
     freeze_context,
     route_case,
+    select_current_claims,
+    select_current_evidence_ids,
     source_conflicts,
 )
 from .schemas import ROLES, ResearchCase, RunRequest
@@ -175,24 +178,30 @@ def _normalized_shannon_entropy(opinions: list[dict]) -> float:
     return round(min(1.0, max(0.0, entropy / math.log(3))), 4)
 
 
-def _pairwise_evidence_jaccard(opinions: list[dict]) -> tuple[float | None, int]:
+def _pairwise_evidence_jaccard(
+    opinions: list[dict], *, current_evidence_ids: set[str] | None = None
+) -> tuple[float | None, int]:
     scores: list[float] = []
     for left, right in combinations(opinions, 2):
-        s1 = set(left.get("evidence_ids", []))
-        s2 = set(right.get("evidence_ids", []))
+        s1 = select_current_evidence_ids(left, current_evidence_ids)
+        s2 = select_current_evidence_ids(right, current_evidence_ids)
         if s1 or s2:
             scores.append(len(s1 & s2) / len(s1 | s2))
     return (round(sum(scores) / len(scores), 4) if scores else None), len(scores)
 
 
-def _claim_comparisons(opinions: list[dict]) -> tuple[int, int]:
+def _claim_comparisons(
+    opinions: list[dict], *, current_evidence_ids: set[str] | None = None
+) -> tuple[int, int]:
     comparable = 0
     matched = 0
     for left, right in combinations(opinions, 2):
+        left_claims = select_current_claims(left, current_evidence_ids)
+        right_claims = select_current_claims(right, current_evidence_ids)
         right_by_key: dict[str, list] = {}
-        for claim in right.get("claims", []):
+        for claim in right_claims:
             right_by_key.setdefault(claim["fact_key"], []).append(claim["value"])
-        for claim in left.get("claims", []):
+        for claim in left_claims:
             key = claim["fact_key"]
             if key not in right_by_key:
                 continue
@@ -221,13 +230,24 @@ def compute_run_consensus_metrics(report: dict) -> dict:
         if op["decision"] == report["final_decision"]
     )
     weighted_support = (supporting_weight / total_weight) if total_weight > 0 else 0.0
-    safety_veto_applied = bool(unresolved) or coverage_ratio < 1.0
+    safety_veto_applied = (
+        bool(unresolved)
+        or coverage_ratio < 1.0
+        or report.get("safety", {}).get("status") == "blocked"
+        or report.get("final_decision") == "DEFER_DECISION"
+    )
     consensus_score = 0.0 if safety_veto_applied else round(weighted_support * coverage_ratio, 4)
 
+    current_evidence_ids = current_fact_evidence_ids(report["case_snapshot"])
     unique_cited = {ev_id for op in final for ev_id in op.get("evidence_ids", [])}
+    unique_current_cited = {
+        ev_id for op in final for ev_id in select_current_evidence_ids(op, current_evidence_ids)
+    }
     evidence_util = round(len(unique_cited) / max(1, len(report["evidence_registry"])), 4)
-    jaccard, evidence_pairs = _pairwise_evidence_jaccard(final)
-    matched, comparable = _claim_comparisons(final)
+    jaccard, evidence_pairs = _pairwise_evidence_jaccard(final, current_evidence_ids=current_evidence_ids)
+    matched, comparable = _claim_comparisons(final, current_evidence_ids=current_evidence_ids)
+    traj_jaccard, traj_evidence_pairs = _pairwise_evidence_jaccard(final, current_evidence_ids=None)
+    traj_matched, traj_comparable = _claim_comparisons(final, current_evidence_ids=None)
 
     return {
         "run_id": report["run_id"],
@@ -235,10 +255,12 @@ def compute_run_consensus_metrics(report: dict) -> dict:
         "case_version": report["case_version"],
         "trigger_event_id": report["trigger_event_id"],
         "routing_mode": report["routing_mode"],
+        "fact_selection_scope": "current_effective",
+        "current_effective_evidence_count": len(current_evidence_ids),
         "initial_entropy": initial_entropy,
         "final_entropy": final_entropy,
         "entropy_reduction": round(initial_entropy - final_entropy, 4),
-        "opinions_revised_count": sum(1 for item in report["discussion_records"] if item.get("changed")),
+        "opinions_revised_count": sum(1 for item in report.get("discussion_records", []) if item.get("changed")),
         "converged": (len({op["decision"] for op in final}) == 1 and len(final) == len(selected))
                      if len(final) >= 2 else None,
         "coverage_ratio": coverage_ratio,
@@ -248,7 +270,15 @@ def compute_run_consensus_metrics(report: dict) -> dict:
         "comparable_claim_pairs": comparable,
         "matched_claim_pairs": matched,
         "unique_cited_evidence_count": len(unique_cited),
+        "unique_current_cited_evidence_count": len(unique_current_cited),
         "evidence_utilization_rate": evidence_util,
+        "historical_trajectory_evidence_jaccard_mean": traj_jaccard,
+        "historical_trajectory_evidence_pair_count": traj_evidence_pairs,
+        "historical_trajectory_claim_agreement_rate": (
+            round(traj_matched / traj_comparable, 4) if traj_comparable else None
+        ),
+        "historical_trajectory_comparable_claim_pairs": traj_comparable,
+        "historical_trajectory_matched_claim_pairs": traj_matched,
         "consensus_score": consensus_score,
         "safety_veto_applied": safety_veto_applied,
         "final_decision": report["final_decision"],

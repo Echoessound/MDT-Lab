@@ -156,6 +156,32 @@ def current_fact_values(groups: dict[str, list[ClinicalEvent]]) -> dict:
     return result
 
 
+def current_fact_evidence_ids(frozen: ResearchCase | dict) -> set[str]:
+    """Return evidence IDs (event_id:fact_key) that remain effective at the frozen cutoff."""
+    case = frozen if isinstance(frozen, ResearchCase) else ResearchCase.model_validate(frozen)
+    return {
+        f"{event.event_id}:{key}"
+        for key, events in current_fact_records(case).items()
+        for event in events
+    }
+
+
+def select_current_claims(opinion: dict, current_evidence_ids: set[str] | None) -> list[dict]:
+    """Filter an opinion's structured claims to currently effective facts."""
+    claims = opinion.get("claims", [])
+    if current_evidence_ids is None:
+        return list(claims)
+    return [claim for claim in claims if claim.get("evidence_id") in current_evidence_ids]
+
+
+def select_current_evidence_ids(opinion: dict, current_evidence_ids: set[str] | None) -> set[str]:
+    """Filter an opinion's cited evidence IDs to currently effective facts."""
+    cited = set(opinion.get("evidence_ids", []))
+    if current_evidence_ids is None:
+        return cited
+    return cited & current_evidence_ids
+
+
 def _review_input(frozen: ResearchCase) -> dict:
     registry = evidence_registry(frozen)
     current = current_fact_records(frozen)
@@ -191,23 +217,32 @@ def source_conflicts(case: ResearchCase, selected: list[str]) -> list[dict]:
     return result
 
 
-def detect_conflicts(opinions: list[dict], source: list[dict]) -> list[dict]:
+def detect_conflicts(opinions: list[dict], source: list[dict], *,
+                     current_evidence_ids: set[str] | None = None,
+                     frozen: ResearchCase | dict | None = None) -> list[dict]:
+    """Compare decisions and claims about the same currently effective field."""
+    if current_evidence_ids is None and frozen is not None:
+        current_evidence_ids = current_fact_evidence_ids(frozen)
     result = deepcopy(source)
     if len({item["decision"] for item in opinions}) > 1:
         result.append({"conflict_id": "decision_difference", "dimension": "information_sufficiency",
                        "agent_ids": [item["agent_id"] for item in opinions],
                        "description": "相关角色对资料是否充分的流程标签不一致。", "evidence_ids": []})
+    claims_by_agent = [
+        (op["agent_id"], select_current_claims(op, current_evidence_ids))
+        for op in opinions
+    ]
     seen = set()
-    for left, right in combinations(opinions, 2):
-        for a in left["claims"]:
-            for b in right["claims"]:
+    for (left, left_claims), (right, right_claims) in combinations(claims_by_agent, 2):
+        for a in left_claims:
+            for b in right_claims:
                 if a["fact_key"] == b["fact_key"] and (type(a["value"]) is not type(b["value"]) or a["value"] != b["value"]):
-                    key = (a["fact_key"], left["agent_id"], right["agent_id"])
+                    key = (a["fact_key"], left, right)
                     if key in seen:
                         continue
                     seen.add(key)
                     result.append({"conflict_id": f"claim_{len(result)}", "dimension": "structured_fact_difference",
-                                   "agent_ids": [left["agent_id"], right["agent_id"]],
+                                   "agent_ids": [left, right],
                                    "description": f"角色引用的 {a['fact_key']} 事实取值不同，需要核对时间与来源。",
                                    "evidence_ids": [a["evidence_id"], b["evidence_id"]]})
     return [Conflict.model_validate(item).model_dump(mode="json") for item in result]
@@ -341,6 +376,9 @@ def execute(case: ResearchCase, request: RunRequest, run_id: str, emit, cancelle
     finish("routing", "ROUTING")
 
     shared_input = _review_input(frozen)
+    # Opinions may cite a whole trajectory. Only records still in effect for
+    # the same field can disagree about its state at the selected cutoff.
+    current_evidence_ids = current_fact_evidence_ids(frozen)
     registry = shared_input["evidence_registry"]
     missing = shared_input["missing_information"]
     source = source_conflicts(frozen, selected)
@@ -383,7 +421,7 @@ def execute(case: ResearchCase, request: RunRequest, run_id: str, emit, cancelle
             final[role] = opinion
         finish(node, "AGENTS_RUNNING")
     begin("conflict_detection", "CONFLICT_CHECK")
-    conflicts = detect_conflicts(initial, source)
+    conflicts = detect_conflicts(initial, source, current_evidence_ids=current_evidence_ids)
     emit("conflict.detected", "CONFLICT_CHECK", {"conflicts": conflicts})
     finish("conflict_detection", "CONFLICT_CHECK")
     participants = [role for role in selected if allow_discussion and role in final
@@ -405,7 +443,7 @@ def execute(case: ResearchCase, request: RunRequest, run_id: str, emit, cancelle
         emit("discussion.completed", "DISCUSSION", {"round": 1, "participants": participants})
         finish("targeted_discussion", "DISCUSSION")
     final_opinions = [final[role] for role in selected if role in final]
-    unresolved = detect_conflicts(final_opinions, source)
+    unresolved = detect_conflicts(final_opinions, source, current_evidence_ids=current_evidence_ids)
     begin("safety_gate", "SAFETY_CHECK")
     missing = sorted(set(missing) | {item for opinion in final_opinions for item in opinion["missing_information"]})
     complete = len(final_opinions) == len(selected) and not errors
