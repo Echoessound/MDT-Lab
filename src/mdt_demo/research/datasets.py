@@ -19,7 +19,8 @@ from zipfile import BadZipFile, ZipFile
 from pydantic import ValidationError
 
 from ..api_schemas import APIError
-from .schemas import ResearchCase
+from .cohort_tables import NLST, NLST_SHA, read_nlst
+from .schemas import ResearchBundle, ResearchCase
 
 MAPPING_VERSION = "dataset-mapping-v1"
 MAPPING_VERSIONS = {"tcga_cbioportal_tsv": "tcga-clinical-mapping-v2"}
@@ -56,6 +57,13 @@ CATALOG["tcga_cbioportal_tsv"] = {
     "citation": "Cerami et al. Cancer Discov 2012; Gao et al. Sci Signal 2013; TCGA Research Network.",
     "description": "支持 cBioPortal 导出的制表符 TSV（自动跳过 # 注释行）或 CSV。提取可定位基线/病理/随访事件；无时间戳的 TNM 分期、驱动基因及生存结局严格隔离至未定位资料。",
 }
+CATALOG["nlst_idc_zip"] = {
+    **NLST, "source": "nlst_idc_zip", "name": "NLST 公开筛查与诊断子集", "format": "临床 ZIP",
+    "filename": "nlst_idc_20210527.zip",
+    "download_url": "https://www.cancerimagingarchive.net/wp-content/uploads/package-nlst-780.2021-05-28.zip",
+    "description": "按参与者编号关联癌症诊断表与三轮筛查日期，仅纳入诊断表覆盖的患者。",
+}
+MAPPING_VERSIONS["nlst_idc_zip"] = NLST["mapping_version"]
 CATALOG["research_json"] = {
     "source": "research_json", "name": "研究病例与相关资料", "format": "JSON",
     "filename": "research_cases.json", "synthetic": None,
@@ -66,6 +74,13 @@ CATALOG["research_json"] = {
 }
 
 DATA_CAPABILITIES = [
+    {
+        "modality_id": "nlst_screening", "title": "NLST 筛查与诊断队列",
+        "formats": ["NLST IDC 2021-05-27 ZIP"],
+        "processing": "校验公开临床包指纹，按 pid 关联确诊表和参与者表，只映射确诊者的筛查与诊断日期。",
+        "temporal_guard": "按入组日重建相对日期，将筛查结果及回顾性分期保存在未定位资料。",
+        "status": "已落地（在线直连 + 本地上传）",
+    },
     {
         "modality_id": "longitudinal_tables",
         "title": "多表关系型纵向病程（Synthea CSV ZIP）",
@@ -313,6 +328,22 @@ TCIA_GROUPS = {
 }
 
 
+def tcia_title(patient, events):
+    modalities = " / ".join(dict.fromkeys(str(e["facts"]["modality"]) for e in events if e["facts"].get("modality")))
+    sex = {"male": "男性", "female": "女性"}.get(patient["sex"], "患者")
+    return f"{patient['age']}岁{sex} · 非小细胞肺癌（{modalities + ' 队列' if modalities else '公开影像队列'}）"
+
+
+def same_import_case(stored, incoming):
+    if stored == incoming:
+        return True
+    prefix = "TCIA-NSCLC-RG-"
+    if not stored["case_id"].startswith(prefix) or stored["title"] != "NSCLC 公开研究病例 " + stored["case_id"][len(prefix):]:
+        return False
+    # The historical UI title changed. Every clinical field and source fingerprint must still match.
+    return {**stored, "title": tcia_title(stored["patient"], stored["timeline"])} == incoming
+
+
 def _tcia(raw, digest, max_cases, warnings, rejected, table_counts):
     rows = _rows(raw, {"Case ID", "Age at Histological Diagnosis", "Gender", "CT Date", "Histology"}, limit=10_000)
     table_counts["clinical.csv"] = len(rows)
@@ -369,9 +400,7 @@ def _tcia(raw, digest, max_cases, warnings, rejected, table_counts):
                         "source_fields": fields})
             patient = {"age": int(row["Age at Histological Diagnosis"]),
                        "sex": {"male": "male", "female": "female"}.get(row["Gender"].lower(), "unknown")}
-            modalities = " / ".join(dict.fromkeys(str(e["facts"]["modality"]) for e in events if e["facts"].get("modality")))
-            sex_zh = {"male": "男性", "female": "女性"}.get(patient["sex"], "患者")
-            clinical_title = f"{patient['age']}岁{sex_zh} · 非小细胞肺癌（{modalities + ' 队列' if modalities else '公开影像队列'}）"
+            clinical_title = tcia_title(patient, events)
             cases.append(_case(case_id, clinical_title, patient, events, provenance, [
                 "来源为公开去标识研究临床表；日期按来源 MM/DD/YYYY 转换，保留日期移位语义，不还原身份或真实日历。",
                 "年龄为来源的组织学诊断年龄。无时间的病理、分子、治疗与结局汇总不进入历史评议。",
@@ -480,6 +509,11 @@ def _tcga_cbioportal(raw, digest, max_cases, warnings, rejected, table_counts):
 
     cases = []
     provenance = _provenance("tcga_cbioportal_tsv", digest)
+    relative_layout = not (diag_date_col or diag_year_col) and {
+        "DAYS_TO_INITIAL_PATHOLOGIC_DIAGNOSIS", "CANCER_TYPE_ACRONYM", "OS_MONTHS"
+    } <= set(normalized)
+    if relative_layout:
+        provenance["mapping_version"] = "tcga-pancan-relative-v1"
     for record in sorted(rows, key=lambda r: r["data"][pid_col]):
         if len(cases) >= max_cases:
             break
@@ -504,6 +538,12 @@ def _tcga_cbioportal(raw, digest, max_cases, warnings, rejected, table_counts):
                     base_time_note = "来源仅提供初诊年份，暂以当年 01-01 作年粒度锚点，不代表精确就诊日。"
                     warnings["TCGA/cBioPortal 行仅提供诊断年份，已以当年 01-01 锚定并标注年粒度说明。"] += 1
 
+            elif (relative_layout and row["CANCER_TYPE_ACRONYM"] == "LUAD"
+                  and row["DAYS_TO_INITIAL_PATHOLOGIC_DIAGNOSIS"] == "0"):
+                base_date = date(2000, 1, 1)
+                base_orig_ts = "day 0"
+                base_time_note = "初次病理诊断为相对第 0 天，2000-01-01 是去日历化研究锚点。"
+
             if base_date is None:
                 raise ValueError("缺少可定位的诊断日期或年份；未凭空编造时间。")
 
@@ -512,6 +552,10 @@ def _tcga_cbioportal(raw, digest, max_cases, warnings, rejected, table_counts):
             diag_fields = {"source_subject_id": pid_col}
             ev_diag = _event("tcga_cbioportal_tsv", record, "clinical_patient.tsv", base_date, "diagnosis",
                              "TCGA/cBioPortal 初诊基线登记", diag_facts, diag_fields, base_orig_ts)
+            if base_orig_ts == "day 0":
+                ev_diag["facts"]["diagnosis_offset_days"] = 0
+                ev_diag["source_fields"]["diagnosis_offset_days"] = "DAYS_TO_INITIAL_PATHOLOGIC_DIAGNOSIS"
+                ev_diag["confidence"] = "derived"
             ev_diag["time_note"] = base_time_note
             events.append(ev_diag)
 
@@ -581,17 +625,7 @@ def _tcga_cbioportal(raw, digest, max_cases, warnings, rejected, table_counts):
 
 def _research_json(raw, digest, max_cases, warnings, rejected, table_counts):
     try:
-        payload = json.loads(raw)
-        if not isinstance(payload, dict) or set(payload) != {"cases"} or not isinstance(payload["cases"], list):
-            raise ValueError("顶层必须是仅含 cases 数组的对象")
-        rows = payload["cases"]
-        if not 1 <= len(rows) <= 50:
-            raise ValueError("JSON 每份包含1至50个病例")
-        cases = [ResearchCase.model_validate(row) for row in rows]
-        if len({case.case_id for case in cases}) != len(cases):
-            raise ValueError("病例 ID 重复")
-        if any(case.version != 1 or any(event.introduced_in_version != 1 for event in case.timeline) for case in cases):
-            raise ValueError("新导入病例及事件版本必须为1；后续资料请在病例页追加")
+        cases = ResearchBundle.model_validate(json.loads(raw)).cases
     except (ValueError, UnicodeError, RecursionError):
         # Do not echo a malformed document (which may contain private input).
         raise APIError(422, "INVALID_RESEARCH_JSON", "JSON 不符合研究病例契约；检查模板、必填来源、唯一 ID、日期及初始版本1。") from None
@@ -609,21 +643,37 @@ def _research_json(raw, digest, max_cases, warnings, rejected, table_counts):
 
 def prepare_import(source: str, raw: bytes, max_cases: int = 10) -> PreparedImport:
     if source not in CATALOG:
-        raise APIError(422, "UNSUPPORTED_DATASET", "当前支持 Synthea CSV ZIP、TCIA 临床 CSV、TCGA/cBioPortal 临床表与研究 JSON。")
+        raise APIError(422, "UNSUPPORTED_DATASET", "当前支持 Synthea CSV ZIP、TCIA 临床 CSV、TCGA/cBioPortal 临床表、NLST IDC ZIP 与研究 JSON。")
     if not raw or len(raw) > MAX_UPLOAD_BYTES:
         raise APIError(413, "DATASET_SIZE_LIMIT", "文件为空或超过20MB限制。")
     if type(max_cases) is not int or not 1 <= max_cases <= 50:
         raise APIError(422, "INVALID_IMPORT_LIMIT", "每批请选择1至50个病例。")
+    return _map_file(source, raw, max_cases)
+
+
+def map_catalog_collection(source: str, raw: bytes) -> PreparedImport:
+    """Offline loader for checksum-pinned tables; HTTP previews stay capped at 50."""
+    if source not in {"tcia_nsclc_csv", "tcga_cbioportal_tsv", "synthea_csv", "nlst_idc_zip"} or not 0 < len(raw) <= MAX_UPLOAD_BYTES:
+        raise ValueError("无效的公开队列来源或文件大小")
+    return _map_file(source, raw, 120_000)
+
+
+def _map_file(source, raw, max_cases):
     digest = _hash(raw)
+    if source == "nlst_idc_zip" and digest != NLST_SHA:
+        raise APIError(422, "SOURCE_HASH_MISMATCH", "请选择 NLST IDC 2021-05-27 官方临床 ZIP。")
     warnings, rejected, table_counts = Counter(), [], {}
     adapter = {
         "synthea_csv": _synthea,
         "tcia_nsclc_csv": _tcia,
         "tcga_cbioportal_tsv": _tcga_cbioportal,
         "research_json": _research_json,
+        "nlst_idc_zip": read_nlst,
     }[source]
     cases = adapter(raw, digest, max_cases, warnings, rejected, table_counts)
     mapping_version = MAPPING_VERSIONS.get(source, MAPPING_VERSION)
+    if source == "tcga_cbioportal_tsv" and cases:
+        mapping_version = cases[0]["provenance"][0]["mapping_version"]
     batch_id = "imp_" + _hash(f"{source}:{digest}:{max_cases}:{mapping_version}".encode())[:24]
     summary = {"batch_id": batch_id, "source": source, "source_name": CATALOG[source]["name"],
         "artifact_sha256": digest, "artifact_name": CATALOG[source]["filename"], "byte_count": len(raw),
@@ -631,7 +681,7 @@ def prepare_import(source: str, raw: bytes, max_cases: int = 10) -> PreparedImpo
         "event_count": sum(len(case["timeline"]) for case in cases),
         "unplaced_count": sum(len(case["unplaced_records"]) for case in cases),
         "table_counts": table_counts, "warnings": [{"message": message, "count": count} for message, count in warnings.items()],
-        "rejected": rejected[:50], "rejected_count": len(rejected),
+        "rejected": rejected if max_cases > 50 else rejected[:50], "rejected_count": len(rejected),
         "cases": [{"case_id": case["case_id"], "title": case["title"], "case_kind": case["case_kind"],
                    "event_count": len(case["timeline"]), "unplaced_count": len(case["unplaced_records"])} for case in cases]}
     return PreparedImport(cases, summary)

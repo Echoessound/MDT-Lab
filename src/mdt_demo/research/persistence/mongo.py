@@ -22,13 +22,14 @@ from pymongo.write_concern import WriteConcern
 
 from ...api_schemas import APIError
 from ..schemas import case_with_synthetic_event
+from ..datasets import same_import_case
 
 TERMINAL = {"completed", "incomplete", "failed", "cancelled"}
 # Leave headroom below MongoDB's 16 MiB BSON limit for server/driver metadata.
 MAX_DOCUMENT_BYTES = 15 * 1024 * 1024
 COLLECTIONS = (
     "case_heads", "cases", "clinical_events", "runs", "audit_events",
-    "reports", "import_batches", "model_settings",
+    "reports", "import_batches", "model_settings", "datasets",
 )
 
 
@@ -81,6 +82,8 @@ class MongoResearchStore:
             if not (hello.get("setName") or hello.get("msg") == "isdbgrid") or hello.get("logicalSessionTimeoutMinutes") is None:
                 raise APIError(503, "MONGODB_TRANSACTIONS_REQUIRED", "MongoDB 必须启用副本集或分片事务；请使用项目提供的单节点副本集启动方式。")
             self._ensure_indexes()
+            from .dataset_backends import MongoDatasetRegistry
+            self.datasets = MongoDatasetRegistry(self)
         except APIError:
             if self._owns_client and self._client is not None:
                 self._client.close()
@@ -158,6 +161,18 @@ class MongoResearchStore:
         ]
         return [row["document"] for row in self.database.cases.aggregate(pipeline)]
 
+    @storage_errors
+    def case_index(self) -> list[dict]:
+        projection = {key: f"$document.{key}" for key in ("case_id", "title", "disease", "case_kind", "version")}
+        projection.update(_id=0, sources="$document.provenance.source_name",
+                          event_count={"$size": "$document.timeline"},
+                          last_date={"$arrayElemAt": ["$document.timeline.occurred_at", -1]})
+        return list(self.database.cases.aggregate([
+            {"$sort": {"case_id": 1, "version": -1}}, {"$project": projection},
+            {"$group": {"_id": "$case_id", "row": {"$first": "$$ROOT"}}},
+            {"$sort": {"_id": 1}}, {"$replaceWith": "$row"},
+        ]))
+
     def _case(self, case_id, version=None, *, session=None):
         query = {"case_id": case_id}
         if version is not None:
@@ -185,7 +200,7 @@ class MongoResearchStore:
             for case in cases:
                 old = self.database.cases.find_one({"case_id": case["case_id"], "version": 1}, session=session)
                 if old:
-                    if old["document"] != case:
+                    if not same_import_case(old["document"], case):
                         raise APIError(409, "IMPORT_CASE_CONFLICT", "同一来源病例已有不同内容；本批次未写入，请检查数据版本。")
                     skipped.append(case["case_id"])
                     continue

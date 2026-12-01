@@ -7,7 +7,7 @@ import { InlineError, roleNames } from './components';
 import { BlindReviewWorkbench } from './blind-review-workbench';
 import { MultiRaterPanel } from './multi-rater-panel';
 import { researchKeys } from './query-keys';
-import type { LibraryEvaluation, ResearchCase, Role } from './schemas';
+import type { LibraryEvaluation, CaseIndexItem, Role } from './schemas';
 import { TabPanelTransition, WorkspaceViews, currentView, useWorkspaceParams } from './workspace-controls';
 
 const maxBatchCases = 50;
@@ -39,7 +39,7 @@ function BatchEvaluationView({
   onToggleCase,
   onRun,
 }: {
-  cases: ResearchCase[];
+  cases: CaseIndexItem[];
   evaluation?: LibraryEvaluation;
   scope: 'all' | 'latest';
   selectedIds: string[];
@@ -113,7 +113,7 @@ function BatchEvaluationView({
               <label key={item.case_id} className={`fact-toggle-chip ${active ? 'is-active' : ''}`}>
                 <input type="checkbox" disabled={!active && selectedIds.length >= maxBatchCases} checked={active} onChange={() => onToggleCase(item.case_id)} />
                 <span>{item.case_id}</span>
-                <small>v{item.version} · {item.timeline.length} 截点</small>
+                <small>v{item.version} · {item.event_count} 截点</small>
               </label>
             );
           })}
@@ -509,14 +509,14 @@ export function ExperimentsPage() {
     if (casesQuery.data && !initialized) {
       const requested = requestedCase ? casesQuery.data.filter(c => c.case_id === requestedCase) : [];
       if (requested.length > 0) {
-        setScope(requested[0].timeline.length <= 80 ? 'all' : 'latest');
+        setScope(requested[0].event_count <= 80 ? 'all' : 'latest');
         setSelectedIds([requested[0].case_id]);
         setInitialized(true);
         return;
       }
-      const compact = casesQuery.data.filter(c => c.timeline.length <= 30);
+      const compact = casesQuery.data.filter(c => c.event_count <= 30);
       const defaultCases = (compact.length > 0 ? compact : casesQuery.data).slice(0, maxBatchCases);
-      const totalCutoffs = defaultCases.reduce((sum, c) => sum + c.timeline.length, 0);
+      const totalCutoffs = defaultCases.reduce((sum, c) => sum + c.event_count, 0);
       const initialScope: 'all' | 'latest' = totalCutoffs <= 80 ? 'all' : 'latest';
       const ids = defaultCases.map(c => c.case_id);
       setScope(initialScope);

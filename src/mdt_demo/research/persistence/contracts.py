@@ -1,6 +1,8 @@
 """Storage boundary consumed by application services, independent of a database."""
 from typing import Callable, Protocol, runtime_checkable
 
+from .dataset_registry import DatasetRepository
+
 SnapshotUpdater = Callable[[dict, dict], None]
 CaseValidator = Callable[[dict], dict]
 
@@ -10,9 +12,11 @@ class ResearchRepository(Protocol):
     """Versioned inputs and atomic, replayable execution records."""
 
     backend: str
+    datasets: DatasetRepository
 
     def seed(self, cases: list[dict]) -> None: ...
     def cases(self) -> list[dict]: ...
+    def case_index(self) -> list[dict]: ...
     def case(self, case_id: str, version: int | None = None) -> dict: ...
     def append_event(self, case_id: str, expected_version: int, event: dict,
                      validate: CaseValidator) -> dict: ...

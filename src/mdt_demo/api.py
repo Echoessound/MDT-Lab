@@ -19,6 +19,7 @@ from .research.service import ResearchService
 from .research.api import router as research_router
 from .research.provider_api import router as provider_router, agents_router, provider_error
 from .research.provider import ProviderError
+from .research.dataset_registry_api import router as dataset_registry_router
 from .research.import_api import router as import_router
 from .research.agent_settings import SettingsService
 from .research.secret_vault import SecretVault
@@ -61,11 +62,12 @@ def create_app(output_dir: Path | None = None, *, event_delay: float | None = No
     app = FastAPI(title="MDT Lab · 事件驱动科研 API", version="0.3.0", lifespan=lifespan)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1", "testserver"])
     app.add_middleware(CORSMiddleware, allow_origins=sorted(ALLOWED_ORIGINS),
-                       allow_methods=["GET", "POST", "PUT", "DELETE"], allow_headers=["Content-Type", "Last-Event-ID"])
+                       allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"], allow_headers=["Content-Type", "Last-Event-ID"])
     app.include_router(research_router)
     app.include_router(provider_router)
     app.include_router(agents_router)
     app.include_router(import_router)
+    app.include_router(dataset_registry_router)
 
     @app.middleware("http")
     async def request_context(request: Request, call_next):

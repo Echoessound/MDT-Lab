@@ -29,8 +29,8 @@ PROGRESSION = {
 QUALITY = {"1": "充分", "2": "欠佳", "3": "充分", "4": "欠佳", "5": "不足"}
 
 
-def table(archive, name):
-    with archive.open(f"{DIRECTORY}/{name}.csv") as raw:
+def table(archive, name, directory=DIRECTORY):
+    with archive.open(f"{directory}/{name}.csv") as raw:
         reader = csv.DictReader(io.TextIOWrapper(raw, encoding="latin1", newline=""))
         for row in reader:
             yield reader.line_num, row
@@ -95,14 +95,20 @@ def follow_up_events(line, row):
     yield event("F1", line, "receipt", "rec", row, "follow_up", "收到临床随访表", fields)
 
 
-def build(raw, *, skip_subjects=0, max_cases=12):
-    if hashlib.sha256(raw).hexdigest() != CHECKSUM:
-        raise ValueError("Source ZIP differs from the verified TCIA clinical file set 1 release")
+SET2_CHECKSUM = "308918c4b6eb1b619cb82019c792bccbf8539a50d7f1e4b4cd5587dabeff8035"
+
+
+def build(raw, *, skip_subjects=0, max_cases=12, file_set=1, excluded=None):
+    checksum = {1: CHECKSUM, 2: SET2_CHECKSUM}[file_set]
+    if hashlib.sha256(raw).hexdigest() != checksum:
+        raise ValueError("Source ZIP differs from the verified TCIA clinical release")
+    directory = DIRECTORY if file_set == 1 else DIRECTORY.replace("6668 ", "6668HB ")
+    provenance = {**PROVENANCE, "dataset_version": f"ACRIN 6668 v2 / clinical file set {file_set}"}
     if skip_subjects < 0 or not 1 <= max_cases <= 50:
         raise ValueError("Use a non-negative enrollment offset and 1 to 50 cases per research JSON.")
     cases = {}
     with ZipFile(io.BytesIO(raw)) as archive:
-        enrollment = sorted(table(archive, "A0"), key=lambda item: int(item[1]["cn"]))
+        enrollment = sorted(table(archive, "A0", directory), key=lambda item: int(item[1]["cn"]))
         selected = enrollment[skip_subjects:skip_subjects + max_cases]
         if len(selected) != max_cases:
             raise ValueError("Requested enrollment window extends beyond the source file.")
@@ -118,22 +124,34 @@ def build(raw, *, skip_subjects=0, max_cases=12):
                 "patient": {"age": int(row["entryage"]), "sex": {"1": "male", "2": "female"}[row["a0e11"]]},
                 "current_question": "截至所选截点，影像判读、放疗和随访有哪些可引用记录，哪些资料仍缺失？",
                 "timeline": [event("A0", line, "register", "A0e17d", row, "observation", "试验入组登记", fields)],
-                "provenance": [PROVENANCE],
+                "provenance": [provenance],
                 "data_notes": [
                     "来源日期以 1960-01-01 表示共同基准日，允许负偏移。年龄为登记年龄。",
                     "PET 检查、判读和放疗按来源发生日重放，随访状态仅自研究中心收到该表之日引入。同日按事件编号确定可复现顺序。",
-                    f"映射 acrin-6668-v1；原始临床 ZIP SHA-256 {CHECKSUM}。",
+                    f"映射 acrin-6668-v1；原始临床 ZIP SHA-256 {checksum}。",
                 ],
             }
         for name, convert in (("IM", imaging_events), ("T1", radiotherapy_events), ("F1", follow_up_events)):
-            for line, row in table(archive, name):
+            for line, row in table(archive, name, directory):
                 if row["cn"] in cases:
-                    cases[row["cn"]]["timeline"].extend(convert(line, row))
+                    case = cases[row["cn"]]
+                    try:
+                        case["timeline"].extend(convert(line, row))
+                    except ValueError as error:
+                        if excluded is None:
+                            raise
+                        excluded.append({"case_id": case["case_id"], "reason": str(error)})
+                        del cases[row["cn"]]
     for case in cases.values():
+        if file_set != 1:
+            for item in case["timeline"]:
+                item["source_record_locator"] = item["source_record_locator"].replace("file-set-1!", f"file-set-{file_set}!")
         case["timeline"].sort(key=lambda item: (item["occurred_at"], item["event_id"]))
     data = (json.dumps({"cases": list(cases.values())}, ensure_ascii=False, indent=2) + "\n").encode()
+    if not cases and excluded is not None:
+        return data
     prepared = prepare_import("research_json", data, max_cases)
-    if len(prepared.cases) != max_cases:
+    if len(prepared.cases) != len(cases):
         raise ValueError(f"Expected {max_cases} unique cases in this enrollment window")
     return data
 

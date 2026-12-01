@@ -15,9 +15,10 @@ import sqlite3
 from urllib.parse import quote
 
 from ...api_schemas import APIError
-from .mongo import checked, storage_errors
+from .dataset_backends import sqlite_record
+from .mongo import COLLECTIONS, checked, storage_errors
 
-MIGRATION_COLLECTIONS = ("case_heads", "cases", "clinical_events", "runs", "audit_events", "reports", "import_batches", "model_settings")
+MIGRATION_COLLECTIONS = COLLECTIONS
 
 
 def _digest(records: dict[str, list[dict]]) -> str:
@@ -58,6 +59,8 @@ def sqlite_snapshot(path: str | Path) -> dict[str, list[dict]]:
             for row in db.execute("SELECT * FROM import_batches ORDER BY batch_id"):
                 records["import_batches"].append({"_id": row["batch_id"], "created_at": row["created_at"],
                                                   "document": json.loads(row["document"])})
+            if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='datasets'").fetchone():
+                records["datasets"] = [sqlite_record(row) for row in db.execute("SELECT * FROM datasets")]
             if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='model_settings'").fetchone():
                 for row in db.execute("SELECT * FROM model_settings ORDER BY key"):
                     records["model_settings"].append({"_id": row["key"], "document": json.loads(row["document"])})

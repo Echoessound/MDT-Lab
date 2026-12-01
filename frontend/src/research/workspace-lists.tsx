@@ -1,11 +1,11 @@
 import { Link, useLocation } from 'react-router-dom';
-import { useQuery } from '@tanstack/react-query';
+import { useQueries, useQuery } from '@tanstack/react-query';
 import { DecisionBadge, ErrorState, Icon, Loading, Status, dateTime, shortId } from '../ui';
 import { researchApi } from './api';
 import { InlineError, sexName, stageNames } from './components';
 import { researchKeys } from './query-keys';
 import { terminal } from './realtime';
-import type { ResearchCase, Run } from './schemas';
+import type { CaseIndexItem, ResearchCase, Run } from './schemas';
 import { PageLinks, pageSlice, useWorkspaceParams } from './workspace-controls';
 import { caseBaselineHint, clinicalCaseTitle, modeNameZh, routingModeNameZh } from './zh-dict';
 
@@ -13,6 +13,18 @@ const kindLabels = { synthetic: '合成场景', public_research: '公开队列',
 const modeLabel = (run: Run) => modeNameZh(run.mode);
 const casePath = (id: string) => `/research/cases/${encodeURIComponent(id)}`;
 const runPath = (id: string) => `/research/runs/${encodeURIComponent(id)}`;
+
+function RegistryPage({ items, runs }: { items: CaseIndexItem[]; runs: Run[] }) {
+  const details = useQueries({ queries: items.map(item => ({
+    queryKey: researchKeys.caseDetail(item.case_id, item.version),
+    queryFn: () => researchApi.case(item.case_id, item.version),
+    staleTime: Infinity,
+  })) });
+  const failed = details.find(query => query.isError);
+  if (failed) return <InlineError error={failed.error} />;
+  if (details.some(query => !query.data)) return <Loading />;
+  return <RegistryRows items={details.flatMap(query => query.data ? [query.data] : [])} runs={runs} />;
+}
 
 function RegistryRows({ items, runs }: { items: ResearchCase[]; runs: Run[] }) {
   const { search } = useLocation();
@@ -109,9 +121,9 @@ export function ResearchHome() {
   const sort = params.get('sort') ?? '';
   if (cases.isPending) return <Loading />;
   if (cases.isError) return <ErrorState error={cases.error} retry={() => void cases.refetch()} />;
-  const matches = cases.data.filter(item => (!kind || item.case_kind === kind) && (!queryText || [item.case_id, item.title, clinicalCaseTitle(item), item.disease, ...item.provenance.map(source => source.source_name)].some(value => value.toLowerCase().includes(queryText))));
-  if (sort === 'latest') matches.sort((a, b) => (b.timeline.at(-1)?.occurred_at ?? '').localeCompare(a.timeline.at(-1)?.occurred_at ?? '') || a.case_id.localeCompare(b.case_id));
-  if (sort === 'events') matches.sort((a, b) => b.timeline.length - a.timeline.length || a.case_id.localeCompare(b.case_id));
+  const matches = cases.data.filter(item => (!kind || item.case_kind === kind) && (!queryText || [item.case_id, item.title, item.disease, ...item.sources].some(value => value.toLowerCase().includes(queryText))));
+  if (sort === 'latest') matches.sort((a, b) => b.last_date.localeCompare(a.last_date) || a.case_id.localeCompare(b.case_id));
+  if (sort === 'events') matches.sort((a, b) => b.event_count - a.event_count || a.case_id.localeCompare(b.case_id));
   const page = pageSlice(matches, Number(params.get('page')));
   const filtered = Boolean(kind || keyword);
   function reset() { update({ q: '', kind: '', page: '' }); }
@@ -136,7 +148,7 @@ export function ResearchHome() {
         <select aria-label="病例来源类型" value={kind} onChange={event => update({ kind: event.target.value, page: '' })}><option value="">全部来源类型</option>{Object.entries(kindLabels).map(([value, name]) => <option key={value} value={value}>{name}</option>)}</select>
         <select aria-label="病例排序" value={sort} onChange={event => update({ sort: event.target.value, page: '' })}><option value="">按病例编号排序</option><option value="latest">按最新事件日期</option><option value="events">按病程事件数量</option></select>
       </div>
-      {matches.length ? <RegistryRows items={page.rows} runs={runs.data ?? []} /> : <div className="workspace-empty"><p>{filtered ? '没有符合筛选条件的病例' : '病例库为空'}</p>{filtered ? <button className="text-link" onClick={reset}>重置筛选条件</button> : <Link className="text-link" to="/research/datasets">前往导入病例</Link>}</div>}
+      {matches.length ? <RegistryPage items={page.rows} runs={runs.data ?? []} /> : <div className="workspace-empty"><p>{filtered ? '没有符合筛选条件的病例' : '病例库为空'}</p>{filtered ? <button className="text-link" onClick={reset}>重置筛选条件</button> : <Link className="text-link" to="/research/datasets">前往导入病例</Link>}</div>}
       <footer className="workspace-list-footer"><span aria-live="polite">{matches.length ? `显示第 ${page.first}–${page.last} 份 / 共 ${matches.length} 份病例` : '0 份病例'}</span>{filtered && matches.length > 0 && <button className="text-link" onClick={reset}>重置筛选</button>}<PageLinks {...page} onPage={next => update({ page: String(next) })} /></footer>
     </section><RecentRuns /></div>
   </div>;

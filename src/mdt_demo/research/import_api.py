@@ -47,6 +47,12 @@ def capabilities():
     return {"data": DATA_CAPABILITIES}
 
 
+@router.get("/schema")
+def research_bundle_schema():
+    from .schemas import ResearchBundle
+    return ResearchBundle.model_json_schema()
+
+
 @router.get("/template")
 def template(source: str = Query("research_json")):
     from fastapi.responses import Response

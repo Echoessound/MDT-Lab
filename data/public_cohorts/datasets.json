@@ -1,0 +1,194 @@
+{
+  "datasets": [
+    {
+      "dataset_id": "acrin-6668-v2",
+      "name": "ACRIN 6668 NSCLC-FDG-PET 临床试验表",
+      "version": "TCIA v2 / 临床文件组 1、2",
+      "dataset_type": "clinical_trial",
+      "source_nature": "public_research",
+      "modalities": [
+        "clinical_table"
+      ],
+      "formats": [
+        "zip",
+        "csv"
+      ],
+      "lifecycle": "released",
+      "source_url": "https://www.cancerimagingarchive.net/collection/acrin-nsclc-fdg-pet/",
+      "license": "CC BY 3.0 (https://creativecommons.org/licenses/by/3.0/)",
+      "citation": "Kinahan P, Muzi M, Bialecki B, Herman B, Coombs L. Data from the ACRIN 6668 Trial NSCLC-FDG-PET (Version 2). TCIA, 2019. https://doi.org/10.7937/tcia.2019.30ilqfcl",
+      "description": "入组、PET 检查与判读、放疗、随访表。该版本登记两个临床 ZIP，适合逐事件回放。",
+      "tags": [
+        "NSCLC",
+        "PET",
+        "放疗"
+      ],
+      "files": [
+        {
+          "filename": "acrin_6668_set1.zip",
+          "format": "zip",
+          "byte_size": 276286,
+          "sha256": "f788dd16488900a3aab35b2c24699e5c2841aa8031e928a8fced9d8edf0ab8ee",
+          "download_url": "https://www.cancerimagingarchive.net/wp-content/uploads/ACRIN-6668-NSCLC-FDG-PET-ACRIN-Data-TCIA-Anonymized-File-set-1.zip"
+        },
+        {
+          "filename": "acrin_6668_set2.zip",
+          "format": "zip",
+          "byte_size": 261247,
+          "sha256": "308918c4b6eb1b619cb82019c792bccbf8539a50d7f1e4b4cd5587dabeff8035",
+          "download_url": "https://www.cancerimagingarchive.net/wp-content/uploads/ACRIN-6668HB-NSCLC-FDG-PET-ACRIN-Data-TCIA-Anonymized-File-set-2.zip"
+        }
+      ]
+    },
+    {
+      "dataset_id": "nsclc-radiogenomics-v4",
+      "name": "NSCLC Radiogenomics 临床表",
+      "version": "TCIA v4 / 2018-05-22",
+      "dataset_type": "clinical_cohort",
+      "source_nature": "public_research",
+      "modalities": [
+        "clinical_table"
+      ],
+      "formats": [
+        "csv"
+      ],
+      "lifecycle": "released",
+      "source_url": "https://www.cancerimagingarchive.net/collection/nsclc-radiogenomics/",
+      "license": "CC BY 3.0；遵守 TCIA 数据使用条款并保留数据与论文引用。",
+      "citation": "Bakr et al. Data for NSCLC Radiogenomics v4. DOI: 10.7937/K9/TCIA.2017.7hs46erv; Scientific Data 2018, 5:180202",
+      "description": "有日期的检查和随访进入时间线。回顾性分期、治疗和分子字段单列为未定位资料。",
+      "tags": [
+        "NSCLC",
+        "TCIA"
+      ],
+      "files": [
+        {
+          "filename": "tcia_nsclc_clinical.csv",
+          "format": "csv",
+          "byte_size": 66643,
+          "sha256": "0a1f7cdf02cef58450db17f116a3fb0ecfd4d737ca6843bb1939dbe421071476",
+          "download_url": "https://www.cancerimagingarchive.net/wp-content/uploads/NSCLCR01Radiogenomic_DATA_LABELS_2018-05-22_1500-shifted.csv"
+        }
+      ]
+    },
+    {
+      "dataset_id": "tcga-luad-pancan-2018",
+      "name": "TCGA-LUAD PanCancer Atlas 患者临床表",
+      "version": "PanCancer Atlas 2018 / Datahub a0c5d701",
+      "dataset_type": "clinical_cohort",
+      "source_nature": "public_research",
+      "modalities": [
+        "clinical_table"
+      ],
+      "formats": [
+        "tsv"
+      ],
+      "lifecycle": "released",
+      "source_url": "https://www.cbioportal.org/study/summary?id=luad_tcga_pan_can_atlas_2018",
+      "license": "TCGA 公开开放层临床数据（Open Access）；须遵守 GDC/cBioPortal 出版引用规范。",
+      "citation": "TCGA Research Network, PanCancer Atlas (2018). Liu et al., Cell 173 (2018), DOI 10.1016/j.cell.2018.02.052. cBioPortal Datahub, luad_tcga_pan_can_atlas_2018.",
+      "description": "肺腺癌患者基线与按月数换算的随访截点，保留派生日期标志。",
+      "tags": [
+        "LUAD",
+        "cBioPortal"
+      ],
+      "files": [
+        {
+          "filename": "tcga_luad_pan2018.tsv",
+          "format": "tsv",
+          "byte_size": 158342,
+          "sha256": "2c347251474ec48a365e9b9dcd3b86a7106a6bbf69469ec4b740ba4d92695df7",
+          "download_url": "https://media.githubusercontent.com/media/cBioPortal/datahub/a0c5d70179ce66a4a4030c3fa15e3d33982352ea/public/luad_tcga_pan_can_atlas_2018/data_clinical_patient.txt"
+        }
+      ]
+    },
+    {
+      "dataset_id": "nlst-idc-20210527",
+      "name": "NLST IDC 肺癌筛查与诊断表",
+      "version": "IDC 2021-05-27",
+      "dataset_type": "screening_trial",
+      "source_nature": "public_research",
+      "modalities": [
+        "clinical_table"
+      ],
+      "formats": [
+        "zip",
+        "csv"
+      ],
+      "lifecycle": "released",
+      "source_url": "https://www.cancerimagingarchive.net/collection/nlst/",
+      "license": "CC BY 4.0",
+      "citation": "National Lung Screening Trial. TCIA. DOI: 10.7937/TCIA.HMQ8-J677",
+      "description": "按参与者编号关联确诊表与筛查日期。仅确诊表覆盖的参与者进入项目时间线。",
+      "tags": [
+        "肺癌",
+        "筛查",
+        "TCIA"
+      ],
+      "files": [
+        {
+          "filename": "nlst_idc_20210527.zip",
+          "format": "zip",
+          "byte_size": 2288533,
+          "sha256": "11d3d388315dbfd9757d1cb27f1ba385a537a2b5b9d07452987c780f09f344f1",
+          "download_url": "https://www.cancerimagingarchive.net/wp-content/uploads/package-nlst-780.2021-05-28.zip"
+        }
+      ]
+    },
+    {
+      "dataset_id": "synthea-sample-88f05356",
+      "name": "Synthea 通用合成病历样本",
+      "version": "synthea-sample-data 88f05356",
+      "dataset_type": "synthetic_ehr",
+      "source_nature": "synthetic",
+      "modalities": [
+        "clinical_table"
+      ],
+      "formats": [
+        "zip",
+        "csv"
+      ],
+      "lifecycle": "released",
+      "source_url": "https://synthetichealth.github.io/downloads.html",
+      "license": "Synthea 官方下载页允许不受限制的研究等再利用；须引用数据来源。",
+      "citation": "Walonoski et al. JAMIA 2018. DOI: 10.1093/jamia/ocx079",
+      "description": "通用流程对照数据。项目映射七类事件表，保留有界纵向轨迹。",
+      "tags": [
+        "合成",
+        "纵向病程"
+      ],
+      "files": [
+        {
+          "filename": "synthea_public_112.zip",
+          "format": "zip",
+          "byte_size": 8986435,
+          "sha256": "2d96d9ea4dc099f433e648d6403a8651b5c5362c8d706ac8aeffb98ed33b5426",
+          "download_url": "https://raw.githubusercontent.com/synthetichealth/synthea-sample-data/88f0535658d12b64c49ae52c9831b1104c0f48bd/downloads/latest/synthea_sample_data_csv_latest.zip"
+        }
+      ]
+    },
+    {
+      "dataset_id": "genie-bpc-nsclc-2",
+      "name": "AACR Project GENIE BPC NSCLC 临床表",
+      "version": "NSCLC 2.0-public",
+      "dataset_type": "clinical_cohort",
+      "source_nature": "controlled_research",
+      "modalities": [
+        "clinical_table"
+      ],
+      "formats": [
+        "csv"
+      ],
+      "lifecycle": "released",
+      "source_url": "https://aacrprojectgenie.org/data/bpc-nsclc-v2-0-public/",
+      "license": "AACR Project GENIE data use terms accepted through Synapse",
+      "citation": "AACR Project GENIE BPC Core Team. Clin Cancer Res 2023. DOI: 10.1158/1078-0432.CCR-23-0580",
+      "description": "官方队列 1,846 人。提供本地已获准 CSV 的映射入口。原始文件大小以实际下载为准。",
+      "tags": [
+        "NSCLC",
+        "Synapse"
+      ],
+      "files": []
+    }
+  ]
+}

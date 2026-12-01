@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { APIError } from '../api';
-import { adjudicationSchema, agentModelSchema, agreementReportSchema, annotationSchema, annotationTaskSchema, blindMaterialSchema, attachmentSchema, storageSchema, auditPageSchema, caseSchema, consensusMetricsSchema, dataCapabilitySchema, datasetCatalogSchema, importPreviewSchema, importBatchSchema, libraryEvaluationSchema, longitudinalDynamicsSchema, modelProfileSchema, modelStatusSchema, modelTestSchema, multiRaterSubmissionSchema, reportSchema, reviewPanelTaskSchema, routingSchema, runSchema, temporalAuditSchema, workflowPlanSchema, imagingPipelineSchema, ablationMatrixSchema, type ClinicalEvent, type RunRequest, type BlindAnnotation, type AnnotationTask, type Role } from './schemas';
+import { adjudicationSchema, agentModelSchema, agreementReportSchema, annotationSchema, annotationTaskSchema, blindMaterialSchema, attachmentSchema, storageSchema, auditPageSchema, caseIndexSchema, caseSchema, consensusMetricsSchema, dataCapabilitySchema, datasetCatalogSchema, importPreviewSchema, importBatchSchema, libraryEvaluationSchema, longitudinalDynamicsSchema, modelProfileSchema, modelStatusSchema, modelTestSchema, multiRaterSubmissionSchema, reportSchema, reviewPanelTaskSchema, routingSchema, runSchema, temporalAuditSchema, workflowPlanSchema, imagingPipelineSchema, ablationMatrixSchema, type ClinicalEvent, type RunRequest, type BlindAnnotation, type AnnotationTask, type Role } from './schemas';
 
 async function request<S extends z.ZodType>(path: string, schema: S, init?: RequestInit): Promise<z.infer<S>> {
   let response: Response;
@@ -30,7 +30,12 @@ export const researchApi = {
   connectDataset: (source: string, limit: number) => request(`/datasets/connect?source=${id(source)}&max_cases=${limit}`, importPreviewSchema, body({})),
   previewDataset: (source: string, file: File, limit: number) => request(`/datasets/preview?source=${id(source)}&max_cases=${limit}`, importPreviewSchema, { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: file }),
   importDataset: (previewId: string) => request(`/datasets/import/${id(previewId)}`, importBatchSchema, body({})),
-  cases: () => request('/cases', z.array(caseSchema)),
+  cases: () => request('/cases?view=index', z.array(z.union([
+    caseIndexSchema,
+    caseSchema.transform(c => ({ case_id: c.case_id, title: c.title, disease: c.disease, case_kind: c.case_kind,
+      version: c.version, sources: c.provenance.map(p => p.source_name), event_count: c.timeline.length,
+      last_date: c.timeline.at(-1)?.occurred_at ?? '' })),
+  ]))),
   case: (caseId: string, version?: number) => request(`/cases/${id(caseId)}${version ? `?version=${version}` : ''}`, caseSchema),
   append: (caseId: string, version: number, event: Pick<ClinicalEvent, 'occurred_at' | 'event_type' | 'title' | 'facts'>) => request(`/cases/${id(caseId)}/events`, caseSchema, body({ expected_version: version, event })),
   routing: (caseId: string, version: number, trigger: string, mode: string) => request(`/cases/${id(caseId)}/routing?version=${version}&trigger_event_id=${id(trigger)}&routing_mode=${id(mode)}`, routingSchema),

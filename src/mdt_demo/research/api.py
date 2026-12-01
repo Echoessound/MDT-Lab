@@ -69,7 +69,9 @@ def storage(request: Request):
 
 
 @router.get("/cases")
-def cases(request: Request):
+def cases(request: Request, view: Literal["full", "index"] = "full"):
+    if view == "index":
+        return {"data": request.app.state.research.store.case_index()}
     return {"data": request.app.state.research.cases()}
 
 

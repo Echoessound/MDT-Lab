@@ -16,6 +16,7 @@ from typing import Any, Callable
 
 from ..api_schemas import APIError
 from .schemas import case_with_synthetic_event
+from .datasets import same_import_case
 
 TERMINAL = {"completed", "incomplete", "failed", "cancelled"}
 
@@ -74,6 +75,8 @@ class ResearchStore:
                     BEFORE {operation} ON {table}
                     BEGIN SELECT RAISE(ABORT, 'append-only research records'); END
                 """)
+        from .persistence.dataset_backends import SQLiteDatasetRegistry
+        self.datasets = SQLiteDatasetRegistry(self._db, self._lock)
         self._db.commit()
 
     def seed(self, cases: list[dict]) -> None:
@@ -96,6 +99,21 @@ class ResearchStore:
             """).fetchall()
             return [json.loads(row[0]) for row in rows]
 
+    def case_index(self) -> list[dict]:
+        with self._lock:
+            rows = self._db.execute("""
+                SELECT c.case_id, c.version, json_extract(c.document,'$.title') AS title,
+                       json_extract(c.document,'$.disease') AS disease,
+                       json_extract(c.document,'$.case_kind') AS case_kind,
+                       json_array_length(c.document,'$.timeline') AS event_count,
+                       json_extract(c.document,'$.timeline[#-1].occurred_at') AS last_date,
+                       (SELECT json_group_array(json_extract(value,'$.source_name'))
+                        FROM json_each(c.document,'$.provenance')) AS sources
+                FROM cases c JOIN (SELECT case_id, MAX(version) AS version FROM cases GROUP BY case_id) latest
+                USING (case_id, version) ORDER BY c.case_id
+            """)
+            return [{**dict(row), "sources": json.loads(row["sources"])} for row in rows]
+
     def import_history(self) -> list[dict]:
         with self._lock:
             return [json.loads(row[0]) for row in self._db.execute(
@@ -111,7 +129,7 @@ class ResearchStore:
             for case in cases:
                 old = self._db.execute("SELECT document FROM cases WHERE case_id=? AND version=1", (case["case_id"],)).fetchone()
                 if old:
-                    if json.loads(old[0]) != case:
+                    if not same_import_case(json.loads(old[0]), case):
                         raise APIError(409, "IMPORT_CASE_CONFLICT", "同一来源病例已有不同内容；本批次未写入，请检查数据版本。")
                     skipped.append(case["case_id"])
                     continue

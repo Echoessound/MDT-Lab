@@ -1,0 +1,32 @@
+{
+  "acrin1": {
+    "filename": "acrin_6668_set1.zip",
+    "url": "https://www.cancerimagingarchive.net/wp-content/uploads/ACRIN-6668-NSCLC-FDG-PET-ACRIN-Data-TCIA-Anonymized-File-set-1.zip",
+    "sha256": "f788dd16488900a3aab35b2c24699e5c2841aa8031e928a8fced9d8edf0ab8ee"
+  },
+  "acrin2": {
+    "filename": "acrin_6668_set2.zip",
+    "url": "https://www.cancerimagingarchive.net/wp-content/uploads/ACRIN-6668HB-NSCLC-FDG-PET-ACRIN-Data-TCIA-Anonymized-File-set-2.zip",
+    "sha256": "308918c4b6eb1b619cb82019c792bccbf8539a50d7f1e4b4cd5587dabeff8035"
+  },
+  "tcia_nsclc_csv": {
+    "filename": "tcia_nsclc_clinical.csv",
+    "url": "https://www.cancerimagingarchive.net/wp-content/uploads/NSCLCR01Radiogenomic_DATA_LABELS_2018-05-22_1500-shifted.csv",
+    "sha256": "0a1f7cdf02cef58450db17f116a3fb0ecfd4d737ca6843bb1939dbe421071476"
+  },
+  "tcga_cbioportal_tsv": {
+    "filename": "tcga_luad_pan2018.tsv",
+    "url": "https://media.githubusercontent.com/media/cBioPortal/datahub/a0c5d70179ce66a4a4030c3fa15e3d33982352ea/public/luad_tcga_pan_can_atlas_2018/data_clinical_patient.txt",
+    "sha256": "2c347251474ec48a365e9b9dcd3b86a7106a6bbf69469ec4b740ba4d92695df7"
+  },
+  "nlst_idc_zip": {
+    "filename": "nlst_idc_20210527.zip",
+    "url": "https://www.cancerimagingarchive.net/wp-content/uploads/package-nlst-780.2021-05-28.zip",
+    "sha256": "11d3d388315dbfd9757d1cb27f1ba385a537a2b5b9d07452987c780f09f344f1"
+  },
+  "synthea_csv": {
+    "filename": "synthea_public_112.zip",
+    "url": "https://raw.githubusercontent.com/synthetichealth/synthea-sample-data/88f0535658d12b64c49ae52c9831b1104c0f48bd/downloads/latest/synthea_sample_data_csv_latest.zip",
+    "sha256": "2d96d9ea4dc099f433e648d6403a8651b5c5362c8d706ac8aeffb98ed33b5426"
+  }
+}

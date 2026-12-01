@@ -24,6 +24,10 @@ export const caseSchema = z.object({
     source_fields: z.record(z.string(), z.string()), exclusion_reason: z.string() })).default([]),
   data_notes: z.array(z.string()).default([]),
 });
+export const caseIndexSchema = caseSchema.pick({ case_id: true, title: true, disease: true, case_kind: true, version: true }).extend({
+  sources: z.array(z.string()), event_count: z.number().int(), last_date: z.string(),
+});
+export type CaseIndexItem = z.infer<typeof caseIndexSchema>;
 export const evidenceSchema = z.object({
   evidence_id: z.string(), event_id: z.string(), fact_key: z.string(), value: scalarSchema,
   source_name: z.string(), source_record_id: z.string().nullable(), dataset_version: z.string(),

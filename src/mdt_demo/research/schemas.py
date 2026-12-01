@@ -145,6 +145,19 @@ class ResearchCase(Model):
         return self
 
 
+class ResearchBundle(Model):
+    """Version-one interchange document accepted by the dataset upload API."""
+    cases: Annotated[list[ResearchCase], Field(min_length=1, max_length=50)]
+
+    @model_validator(mode="after")
+    def initial_revisions(self) -> Self:
+        if len({case.case_id for case in self.cases}) != len(self.cases):
+            raise ValueError("病例 ID 重复")
+        if any(case.version != 1 for case in self.cases):
+            raise ValueError("导入病例须为初始版本 1")
+        return self
+
+
 def case_with_synthetic_event(case: dict, event: dict) -> tuple[dict, dict]:
     """Build an immutable revision for persistence or an offline comparison."""
     version = case["version"] + 1
