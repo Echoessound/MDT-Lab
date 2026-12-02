@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { jumpResults } from '../console/navigation';
 import { researchKeys } from './query-keys';
-import { ablationMatrixSchema, agreementReportSchema, annotationSchema, blindMaterialSchema, attachmentSchema, consensusMetricsSchema, dataCapabilitySchema, imagingPipelineSchema, libraryEvaluationSchema, longitudinalDynamicsSchema, reportSchema, routingModeSchema, temporalAuditSchema, workflowPlanSchema } from './schemas';
+import { ablationMatrixSchema, agreementReportSchema, annotationSchema, blindMaterialSchema, attachmentSchema, consensusMetricsSchema, customAgentSchema, dataCapabilitySchema, imagingPipelineSchema, libraryEvaluationSchema, longitudinalDynamicsSchema, orchestrationArtifactSchema, orchestrationRunSchema, reportSchema, routingModeSchema, temporalAuditSchema, workflowPlanSchema, workflowTemplateDetailSchema } from './schemas';
 import contract from '../../tests/fixtures/research-contract.json';
 import { toggleCutoffTrigger } from './workspace-case';
 import { computeSlideDirection } from './workspace-controls';
@@ -495,5 +495,88 @@ describe('workflow designer, imaging pipeline, and ablation schemas', () => {
     delete legacySnapshot.unplaced_records;
     delete legacySnapshot.data_notes;
     expect(reportSchema.parse(legacyReport).model_configuration).toEqual([]);
+  });
+
+  it('validates custom agent, DAG workflow template, run, and artifact schemas', () => {
+    expect(sourceNameLabel('msk_chord_2024')).toBe('MSK-CHORD 2024 纵向 NSCLC 队列');
+    const ag = customAgentSchema.parse({
+      id: 'agt_01',
+      name: '肿瘤内科审阅员',
+      role_tag: 'oncology',
+      description: '全身治疗评估',
+      system_prompt: '你是肿瘤内科专家',
+      toolset: 'evidence_readonly',
+      model_profile_id: null,
+      output_contract: 'mdt_opinion',
+      seed_key: 'mdt-oncology',
+      created_at: '2026-12-01T00:00:00Z',
+      updated_at: '2026-12-01T00:00:00Z',
+    });
+    expect(ag.toolset).toBe('evidence_readonly');
+
+    const tpl = workflowTemplateDetailSchema.parse({
+      id: 'wf_01',
+      name: 'MDT 四专科并行初审',
+      description: '带审批门',
+      seed_key: 'mdt-parallel-approval',
+      nodes: [{
+        key: 'oncology_node',
+        label: '肿瘤内科',
+        agent_id: 'agt_01',
+        prompt_template: '{{case_summary}}',
+        requires_approval: false,
+        position: { x: 60, y: 60 },
+      }],
+      edges: [],
+      created_at: '2026-12-01T00:00:00Z',
+      updated_at: '2026-12-01T00:00:00Z',
+    });
+    expect(tpl.nodes).toHaveLength(1);
+
+    const art = orchestrationArtifactSchema.parse({
+      id: 'art_01',
+      run_id: 'wfrun_01',
+      node_key: 'chair_summary',
+      name: 'MDT 协同评议书',
+      kind: 'markdown',
+      content: '# 评议书',
+      created_at: '2026-12-01T00:00:00Z',
+    });
+    const run = orchestrationRunSchema.parse({
+      id: 'wfrun_01',
+      kind: 'workflow',
+      template_id: 'wf_01',
+      template_name: 'MDT 四专科并行初审',
+      case_id: 'LUNG-SYN-001',
+      case_version: 1,
+      trigger_event_id: 'E002',
+      mode: 'mock',
+      status: 'awaiting_approval',
+      template_snapshot: { nodes: tpl.nodes, edges: tpl.edges },
+      input_text: '请评审',
+      output: null,
+      error: null,
+      started_at: '2026-12-01T00:00:00Z',
+      finished_at: null,
+      created_at: '2026-12-01T00:00:00Z',
+      nodes: [{
+        id: 'nr_01',
+        run_id: 'wfrun_01',
+        node_key: 'oncology_node',
+        label: '肿瘤内科',
+        agent_id: 'agt_01',
+        agent_name: '肿瘤内科审阅员',
+        status: 'success',
+        prompt_rendered: 'rendered',
+        reasoning_text: 'cot',
+        tool_logs: [{ tool: 'case_timeline', status: 'ok', summary: 'ok' }],
+        output_text: 'READY_FOR_REVIEW',
+        error: null,
+        started_at: '2026-12-01T00:00:00Z',
+        finished_at: '2026-12-01T00:00:01Z',
+      }],
+      artifacts: [art],
+    });
+    expect(run.artifacts[0].kind).toBe('markdown');
   });
 });

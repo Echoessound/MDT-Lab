@@ -12,7 +12,6 @@ import json
 import os
 from pathlib import Path
 import sys
-import time
 
 from pydantic import SecretStr, ValidationError
 from dotenv import dotenv_values
@@ -22,10 +21,12 @@ from mdt_demo.research.cohort_freeze import inside_frozen_cohort, replay_frozen_
 from mdt_demo.research.cohort_split import scenario_manifest_lines
 from mdt_demo.research.experiments import load_cases
 from mdt_demo.research.llm_benchmark import (
-    aggregate_usage_meters,
     evaluate_llm_ablation_matrix,
     g01_request_plan,
     run_g01_smoke_suite,
+)
+from mdt_demo.research.llm_checkpoint import (
+    RESULTS, BatchPaused, TrajectoryCheckpoint, build_plan, open_checkpoint,
 )
 from mdt_demo.research.provider import RunLLM, default_response_format, is_deepseek_endpoint, prompt_version
 from mdt_demo.research.provider_config import LLMConfigInput, ProviderError
@@ -73,6 +74,55 @@ def _paired_inputs(args):
     return dataset, [(row, cases_by_version[row["case_id"], row["case_version"]]) for row in rows]
 
 
+def _run_paired(args, config, thinking_mode):
+    dataset, planned = _paired_inputs(args)
+
+    def create_llm():
+        return RunLLM(config, response_format_mode=args.json_mode)
+
+    model = {
+        "model": config.model, "provider": config.provider, "base_url": config.base_url,
+        "response_format_mode": args.json_mode, "thinking_mode": thinking_mode,
+        "prompt_version": prompt_version(args.json_mode), "temperature": args.temperature,
+        "max_output_tokens_per_request": args.max_tokens, "timeout_seconds": args.timeout,
+        "execution_source": create_llm().execution_source,
+    }
+    plan, snapshots = build_plan(dataset, planned, model, args.repeat_index, Path(__file__).resolve())
+    with open_checkpoint(args.output_dir, plan, args.resume, args.max_requests) as (db, budget):
+        checkpoint = TrajectoryCheckpoint(db, args.output_dir, plan, budget, args.max_trajectories, args.retry_failed)
+        checkpoint.publish_status("running")
+        try:
+            for scenario, (_, case) in zip(plan["scenarios"], planned, strict=True):
+                sid = scenario["scenario_id"]
+                existing = db.execute("SELECT 1 FROM matrices WHERE scenario=?", (sid,)).fetchone()
+                if existing and not args.retry_failed:
+                    continue
+                matrix = evaluate_llm_ablation_matrix(
+                    case, scenario["trigger_event_id"], lambda: checkpoint.bind_llm(create_llm()),
+                    trajectory_runner=lambda trajectory, run: checkpoint.run(sid, trajectory, run),
+                    sleep_seconds=args.sleep_seconds,
+                )
+                matrix.update(
+                    frozen_case=snapshots[sid], frozen_input_sha256=scenario["frozen_input_sha256"],
+                    case_family_id=scenario["case_family_id"],
+                )
+                checkpoint.save_matrix(sid, matrix)
+        except BatchPaused as exc:
+            reason = str(exc)
+            checkpoint.publish_status("paused", reason)
+            print(f"{args.output_dir} · 批次暂停（{reason}），续跑使用 --resume；"
+                  "失败或中断轨迹使用 --retry-failed，调整总请求上限使用 --max-requests。")
+            return 3
+        except KeyboardInterrupt:
+            checkpoint.publish_status("paused", "keyboard_interrupt")
+            print("运行已中断，可使用 --resume --retry-failed 继续。")
+            return 130
+        status, suite = checkpoint.publish_results()
+        label = "完成" if status == "completed" else "完成（含失败轨迹）"
+        print(f"{args.output_dir / RESULTS} · {len(planned)} 个截点{label} · {_format_known_usage(suite)}。")
+        return 0 if status == "completed" else 1
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(
         description="执行计划书 G01 真实模型兼容性联调或配对 LLM 消融基准（不泄露密钥）。"
@@ -99,7 +149,19 @@ def main() -> int:
                         help="按冻结清单的来源顺序传入各非 seed 来源的本地文件，可重复")
     parser.add_argument("--split-filter", choices=["dev", "test"], help="运行冻结队列时必须指定开发集或测试集")
     parser.add_argument("--output-dir", type=Path, required=True)
+    parser.add_argument("--resume", action="store_true", help="显式继续同一配对批次，复用已完成轨迹")
+    parser.add_argument("--retry-failed", action="store_true", help="在 --resume 时重新尝试失败或中断轨迹")
+    parser.add_argument("--max-requests", type=int, help="配对批次累计 HTTP 尝试硬上限，含重试及恢复前的用量")
+    parser.add_argument("--max-trajectories", type=int, help="本次最多新运行的唯一轨迹数，达到后可续跑")
+    parser.add_argument("--repeat-index", type=int, default=1, help="独立重复实验序号，默认 1，每次重复使用新目录")
     args = parser.parse_args()
+    if args.mode != "paired" and (args.resume or args.retry_failed or args.repeat_index != 1 or
+                                  args.max_requests is not None or args.max_trajectories is not None):
+        parser.error("检查点、重复序号和预算参数需要 --mode paired。")
+    if args.retry_failed and not args.resume:
+        parser.error("--retry-failed 需要与 --resume 一起使用。")
+    if args.repeat_index < 1 or any(n is not None and n < 0 for n in (args.max_requests, args.max_trajectories)):
+        parser.error("重复序号应为正数，请求和轨迹上限必须大于或等于 0。")
     if args.frozen_cohort is not None:
         if args.mode != "paired" or args.split_filter is None:
             parser.error("--frozen-cohort 需要 --mode paired 和显式的 --split-filter dev 或 test")
@@ -185,52 +247,11 @@ def main() -> int:
             return 0 if (compat["connection_passed"] and compat["all_scenarios_completed"] and compat["all_temporal_audits_passed"]) else 1
 
         try:
-            dataset, planned = _paired_inputs(args)
+            return _run_paired(args, config, thinking_mode)
         except APIError as exc:
             parser.error(f"{exc.code}: {exc.message}")
         except (ValueError, OSError) as exc:
             parser.error(str(exc))
-        paired_started = time.monotonic()
-        matrices = {}
-        for row, case in planned:
-            matrix = evaluate_llm_ablation_matrix(
-                case, row["trigger_event_id"],
-                lambda: RunLLM(config, response_format_mode=args.json_mode),
-                sleep_seconds=args.sleep_seconds,
-            )
-            if args.frozen_cohort is not None:
-                matrix.update(case_family_id=row["case_family_id"], frozen_input_sha256=row["frozen_input_sha256"])
-            matrices[row["scenario_id"]] = matrix
-        paired_suite = {
-            **aggregate_usage_meters(
-                matrix["suite_metrics"]
-                for matrix in matrices.values()
-                if isinstance(matrix, dict) and "suite_metrics" in matrix
-            ),
-            "wall_clock_ms": round((time.monotonic() - paired_started) * 1000, 2),
-        }
-        out_path = args.output_dir / "llm_paired_results.json"
-        payload = {
-            "protocol_version": "llm-paired-batch-v1",
-            "model": config.model,
-            "provider": config.provider,
-            "base_url": config.base_url,
-            "response_format_mode": args.json_mode,
-            "thinking_mode": thinking_mode,
-            "prompt_version": prompt_version(args.json_mode),
-            "max_output_tokens_per_request": args.max_tokens,
-            "temperature": args.temperature,
-            "dataset": dataset,
-            "scenario_count": len(matrices),
-            "suite_metrics": paired_suite,
-            "matrices": matrices,
-        }
-        out_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-        summary = f"{out_path} · 已完成 {len(matrices)} 个截点的真实模型配对消融"
-        if paired_suite["llm_calls"]:
-            summary += f" · {_format_known_usage(paired_suite)}"
-        print(summary + "。")
-        return 0
     except ProviderError as exc:
         parser.exit(2, f"{exc.code}: {exc.message}\n")
 

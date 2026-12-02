@@ -620,6 +620,140 @@ export const longitudinalDynamicsSchema = z.object({
   })),
 });
 
+export const orchestrationToolsetSchema = z.object({
+  id: z.string(),
+  label: z.string(),
+  description: z.string(),
+});
+
+export const customAgentSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  role_tag: z.string(),
+  description: z.string(),
+  system_prompt: z.string(),
+  toolset: z.enum(['none', 'timeline_readonly', 'evidence_readonly']),
+  model_profile_id: z.string().nullable(),
+  output_contract: z.enum(['mdt_opinion', 'artifact_freeform']),
+  seed_key: z.string().nullable(),
+  created_at: z.string(),
+  updated_at: z.string(),
+});
+
+export const orchestrationNodeSchema = z.object({
+  id: z.string().optional(),
+  key: z.string(),
+  label: z.string(),
+  agent_id: z.string(),
+  prompt_template: z.string(),
+  requires_approval: z.boolean(),
+  position: z.object({ x: z.number(), y: z.number() }),
+});
+
+export const orchestrationEdgeSchema = z.object({
+  id: z.string().optional(),
+  source: z.string(),
+  target: z.string(),
+  condition: z.string().default('always'),
+});
+
+export const workflowTemplateSummarySchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  description: z.string(),
+  seed_key: z.string().nullable(),
+  node_count: z.number().int(),
+  created_at: z.string(),
+  updated_at: z.string(),
+});
+
+export const workflowTemplateDetailSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  description: z.string(),
+  seed_key: z.string().nullable(),
+  nodes: z.array(orchestrationNodeSchema),
+  edges: z.array(orchestrationEdgeSchema),
+  created_at: z.string(),
+  updated_at: z.string(),
+});
+
+export const orchestrationArtifactSchema = z.object({
+  id: z.string(),
+  run_id: z.string().nullable(),
+  node_key: z.string().nullable(),
+  name: z.string(),
+  kind: z.enum(['markdown', 'json', 'code', 'table']),
+  content: z.string(),
+  created_at: z.string(),
+});
+
+export const orchestrationToolLogSchema = z.object({
+  tool: z.string(),
+  status: z.string(),
+  summary: z.string(),
+});
+
+export const orchestrationRunNodeSchema = z.object({
+  id: z.string(),
+  run_id: z.string(),
+  node_key: z.string(),
+  label: z.string(),
+  agent_id: z.string(),
+  agent_name: z.string(),
+  status: z.string(),
+  prompt_rendered: z.string().nullable(),
+  reasoning_text: z.string().nullable(),
+  tool_logs: z.array(orchestrationToolLogSchema),
+  output_text: z.string().nullable(),
+  error: z.string().nullable(),
+  started_at: z.string().nullable(),
+  finished_at: z.string().nullable(),
+});
+
+export const orchestrationRunSchema = z.object({
+  id: z.string(),
+  kind: z.string(),
+  template_id: z.string().nullable(),
+  template_name: z.string(),
+  case_id: z.string().nullable(),
+  case_version: z.number().int().nullable(),
+  trigger_event_id: z.string().nullable(),
+  mode: z.enum(['mock', 'llm']),
+  status: z.string(),
+  template_snapshot: z.object({
+    id: z.string().optional(),
+    name: z.string().optional(),
+    nodes: z.array(orchestrationNodeSchema),
+    edges: z.array(orchestrationEdgeSchema),
+  }),
+  input_text: z.string(),
+  output: z.record(z.string(), z.unknown()).nullable(),
+  error: z.string().nullable(),
+  started_at: z.string(),
+  finished_at: z.string().nullable(),
+  created_at: z.string(),
+  nodes: z.array(orchestrationRunNodeSchema),
+  artifacts: z.array(orchestrationArtifactSchema),
+});
+
+export const agentTrialResultSchema = z.object({
+  agent_id: z.string(),
+  agent_name: z.string(),
+  mode: z.enum(['mock', 'llm']),
+  case_id: z.string().nullable(),
+  trigger_event_id: z.string().nullable(),
+  prompt_rendered: z.string(),
+  reasoning_text: z.string(),
+  tool_logs: z.array(orchestrationToolLogSchema),
+  output_text: z.string(),
+  parsed_artifact: z.object({
+    kind: z.enum(['markdown', 'json', 'code', 'table']),
+    name: z.string(),
+    content: z.string(),
+  }).nullable(),
+});
+
 export type CaseAttachment = z.infer<typeof attachmentSchema>;
 export type DataCapability = z.infer<typeof dataCapabilitySchema>;
 export type BlindAnnotation = z.infer<typeof annotationSchema>;
@@ -631,3 +765,12 @@ export type AgreementReport = z.infer<typeof agreementReportSchema>;
 export type TemporalAudit = z.infer<typeof temporalAuditSchema>;
 export type ConsensusMetrics = z.infer<typeof consensusMetricsSchema>;
 export type LongitudinalDynamics = z.infer<typeof longitudinalDynamicsSchema>;
+export type CustomAgent = z.infer<typeof customAgentSchema>;
+export type OrchestrationNode = z.infer<typeof orchestrationNodeSchema>;
+export type OrchestrationEdge = z.infer<typeof orchestrationEdgeSchema>;
+export type WorkflowTemplateSummary = z.infer<typeof workflowTemplateSummarySchema>;
+export type WorkflowTemplateDetail = z.infer<typeof workflowTemplateDetailSchema>;
+export type OrchestrationRun = z.infer<typeof orchestrationRunSchema>;
+export type OrchestrationRunNode = z.infer<typeof orchestrationRunNodeSchema>;
+export type OrchestrationArtifact = z.infer<typeof orchestrationArtifactSchema>;
+export type AgentTrialResult = z.infer<typeof agentTrialResultSchema>;

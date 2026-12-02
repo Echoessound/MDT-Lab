@@ -103,11 +103,19 @@ def test_exported_scores_reproduce_annotated_safety_and_routing_metrics():
         rec = 0.0
         for row in reviewed:
             required = set(json.loads(row["required_agents"]))
+            if summary["method_id"] == "B0":
+                assert row["specialist_recall_applicable"] == "False"
+                assert row["required_agent_hits"] == row["required_agent_count"] == ""
+                continue
             hits = len(required.intersection(json.loads(row["selected_agents"])))
             assert hits == int(row["required_agent_hits"])
             assert len(required) == int(row["required_agent_count"])
             rec += hits / len(required)
-        assert summary["specialist_recall"] == round(rec / summary["specialist_recall_scenarios"], 4)
+        if summary["method_id"] == "B0":
+            assert summary["specialist_recall"] is None
+            assert summary["specialist_recall_scenarios"] == 0
+        else:
+            assert summary["specialist_recall"] == round(rec / summary["specialist_recall_scenarios"], 4)
         false_pass = sum(r["final_decision"] == READY and r["expected_decision"] == NEED for r in reviewed)
         over_deferral = sum(r["final_decision"] in {NEED, DEFER} and r["expected_decision"] == READY for r in reviewed)
         assert (summary["false_pass_count"], summary["false_pass_denominator"]) == (false_pass, 1)

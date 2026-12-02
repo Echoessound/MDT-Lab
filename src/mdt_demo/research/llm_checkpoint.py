@@ -1,0 +1,267 @@
+"""Durable, trajectory-level checkpoints for the paired LLM benchmark."""
+
+from contextlib import closing, contextmanager
+from datetime import datetime, timezone
+from importlib.metadata import version
+import hashlib
+import json
+import os
+from pathlib import Path
+import platform
+import sqlite3
+import subprocess
+from tempfile import NamedTemporaryFile
+
+from . import engine, llm_benchmark, provider, provider_config, schemas, temporal_audit
+from .experiments import _atomic_write_text, digest, encoded
+
+TRAJECTORIES = ("B0", "B1", "B3", "A1", "A3", "A4")
+CHECKPOINT = "llm_checkpoint.sqlite3"
+RESULTS = "llm_paired_results.json"
+
+
+class BatchPaused(engine.WorkflowCancelled):
+    """Stop at a durable boundary; must propagate through engine.execute."""
+
+
+def _now():
+    return datetime.now(timezone.utc).isoformat(timespec="milliseconds")
+
+
+def build_plan(dataset, planned, model, repeat_index, script_path):
+    source_files = [Path(mod.__file__) for mod in (
+        engine, llm_benchmark, provider, provider_config, schemas, temporal_audit,
+    )] + [Path(__file__), script_path]
+    try:
+        commit = subprocess.run(
+            ["git", "-C", str(script_path.parent), "rev-parse", "HEAD"], capture_output=True,
+            text=True, check=True, timeout=5,
+        ).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        commit = None
+    scenarios = []
+    snapshots = {}
+    for row, case in planned:
+        sid = row["scenario_id"]
+        if sid in snapshots:
+            raise ValueError("计划内的截点编号重复。")
+        frozen = engine.freeze_context(case, row["trigger_event_id"]).model_dump(mode="json")
+        sha = digest(frozen)
+        if row.get("frozen_input_sha256", sha) != sha:
+            raise ValueError("冻结输入与场景清单指纹不匹配。")
+        scenarios.append({
+            **row, "case_family_id": row.get("case_family_id", case.case_id), "frozen_input_sha256": sha,
+        })
+        snapshots[sid] = frozen
+    return {
+        "protocol_version": "llm-paired-batch-v2", "execution_mode": "llm",
+        **model, "repeat_index": repeat_index,
+        "dataset": dataset, "scenarios": scenarios, "trajectory_ids": list(TRAJECTORIES),
+        "code_commit": commit, "implementation_sha256": {
+            path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in source_files
+        },
+        "runtime": {"python": platform.python_version(), "httpx": version("httpx"), "pydantic": version("pydantic")},
+    }, snapshots
+
+
+@contextmanager
+def open_checkpoint(directory, plan, resume, max_requests):
+    # A separate SQLite writer lock covers the network call without holding a
+    # transaction on the actual checkpoint. SQLite releases it on process death.
+    with closing(sqlite3.connect(directory / ".llm_batch_lock.sqlite3", timeout=0)) as lock:
+        try:
+            lock.execute("BEGIN IMMEDIATE")
+        except sqlite3.OperationalError as exc:
+            raise ValueError("已有进程在操作这个批次，请等待当前运行结束。") from exc
+        path = directory / CHECKPOINT
+        if not path.exists() and ((directory / RESULTS).exists() or resume):
+            raise ValueError("本目录没有对应的可恢复检查点；请核实路径，旧结果请保留。")
+        with closing(sqlite3.connect(path)) as db:
+            db.row_factory = sqlite3.Row
+            db.executescript("""
+                CREATE TABLE IF NOT EXISTS manifest (plan TEXT NOT NULL, budget INTEGER NOT NULL);
+                CREATE TABLE IF NOT EXISTS attempts (
+                    id INTEGER PRIMARY KEY, scenario TEXT NOT NULL, trajectory TEXT NOT NULL,
+                    number INTEGER NOT NULL, state TEXT NOT NULL, started TEXT NOT NULL, ended TEXT,
+                    error TEXT, result TEXT, meter TEXT, UNIQUE(scenario, trajectory, number));
+                CREATE TABLE IF NOT EXISTS requests (
+                    id INTEGER PRIMARY KEY, attempt INTEGER NOT NULL, retry INTEGER NOT NULL,
+                    started TEXT NOT NULL, ended TEXT);
+                CREATE TABLE IF NOT EXISTS matrices (scenario TEXT PRIMARY KEY, matrix TEXT NOT NULL);
+            """)
+            previous = db.execute("SELECT plan, budget FROM manifest").fetchone()
+            if previous:
+                if encoded(plan) != previous["plan"]:
+                    raise ValueError("输入、模型、提示词、实现或重复编号与检查点不一致。请使用新的输出目录。")
+                if not resume:
+                    raise ValueError("输出目录已有批次；续跑请显式使用 --resume。")
+            if previous is None and resume:
+                raise ValueError("该检查点没有可恢复的计划。")
+            used = db.execute("SELECT count(*) FROM requests").fetchone()[0]
+            if max_requests is None:
+                # B0 <= 2; B1/A4 <= 8 each; B3/A1/A3 <= 16 each.
+                budget = previous["budget"] if previous else 66 * len(plan["scenarios"])
+            else:
+                budget = max_requests
+            if budget < used:
+                raise ValueError("请求上限低于该批次已经登记的请求数。")
+            with db:
+                if previous:
+                    db.execute("UPDATE manifest SET budget=?", (budget,))
+                else:
+                    db.execute("INSERT INTO manifest VALUES (?, ?)", (encoded(plan), budget))
+                db.execute("UPDATE attempts SET state='interrupted', ended=?, error='process_interrupted' "
+                           "WHERE state='running'", (_now(),))
+            yield db, budget
+
+
+class TrajectoryCheckpoint:
+    def __init__(self, db, directory, plan, budget, max_trajectories, retry_failed):
+        self.db, self.directory, self.plan = db, directory, plan
+        self.budget, self.max_trajectories, self.retry_failed = budget, max_trajectories, retry_failed
+        self.used = db.execute("SELECT count(*) FROM requests").fetchone()[0]
+        self.executed = 0
+        self.attempt_id = self.request_id = None
+
+    def before_request(self, retry):
+        if self.attempt_id is None:
+            raise RuntimeError("missing active trajectory")
+        if self.used >= self.budget:
+            raise BatchPaused("request_budget")
+        with self.db:
+            self.request_id = self.db.execute(
+                "INSERT INTO requests (attempt, retry, started) VALUES (?, ?, ?)",
+                (self.attempt_id, int(retry > 0), _now()),
+            ).lastrowid
+        self.used += 1
+
+    def after_request(self, meter):
+        with self.db:
+            self.db.execute("UPDATE requests SET ended=? WHERE id=?", (_now(), self.request_id))
+            self.db.execute("UPDATE attempts SET meter=? WHERE id=?", (encoded(meter), self.attempt_id))
+        self.request_id = None
+
+    def bind_llm(self, llm):
+        llm.before_http_attempt = self.before_request
+        llm.after_http_attempt = self.after_request
+        return llm
+
+    def _archive_previous_export(self):
+        current = self.directory / RESULTS
+        if current.exists():
+            with current.open("rb") as fp:
+                previous_sha = hashlib.file_digest(fp, "sha256").hexdigest()
+            os.replace(current, self.directory / f"llm_paired_results.{previous_sha}.json")
+
+    def run(self, scenario, trajectory, execute):
+        latest = self.db.execute(
+            "SELECT * FROM attempts WHERE scenario=? AND trajectory=? ORDER BY number DESC LIMIT 1",
+            (scenario, trajectory),
+        ).fetchone()
+        if latest and (latest["state"] == "completed" or
+                       (latest["state"] == "failed" and not self.retry_failed and latest["result"])):
+            return json.loads(latest["result"])
+        if latest and latest["state"] in {"failed", "interrupted"} and not self.retry_failed:
+            raise BatchPaused("retry_failed_required")
+        if self.max_trajectories is not None and self.executed >= self.max_trajectories:
+            raise BatchPaused("trajectory_limit")
+        if self.used >= self.budget:
+            raise BatchPaused("request_budget")
+        self._archive_previous_export()
+        with self.db:
+            self.db.execute("DELETE FROM matrices WHERE scenario=?", (scenario,))
+            self.attempt_id = self.db.execute(
+                "INSERT INTO attempts (scenario, trajectory, number, state, started) VALUES (?, ?, ?, 'running', ?)",
+                (scenario, trajectory, latest["number"] + 1 if latest else 1, _now()),
+            ).lastrowid
+        self.executed += 1
+        try:
+            result = execute()
+            state = "completed" if result["status"] == "completed" else "failed"
+            with self.db:
+                self.db.execute("UPDATE attempts SET state=?, ended=?, result=?, error=? WHERE id=?",
+                                (state, _now(), encoded(result), result.get("error_code"), self.attempt_id))
+            return result
+        except (BatchPaused, KeyboardInterrupt, Exception) as exc:
+            state = ("paused" if isinstance(exc, BatchPaused) else
+                     "interrupted" if isinstance(exc, KeyboardInterrupt) else "failed")
+            # Never persist exception text, which may contain a provider body or credentials.
+            with self.db:
+                self.db.execute("UPDATE attempts SET state=?, ended=?, error=? WHERE id=?",
+                                (state, _now(), type(exc).__name__, self.attempt_id))
+            if state == "failed":
+                raise BatchPaused("trajectory_exception") from exc
+            raise
+        finally:
+            self.attempt_id = self.request_id = None
+
+    def counts(self):
+        counts = {key: 0 for key in ("completed", "failed", "interrupted", "paused", "pending")}
+        for row in self.db.execute("""
+                SELECT state, count(*) AS n FROM attempts WHERE id IN (
+                    SELECT max(id) FROM attempts GROUP BY scenario, trajectory) GROUP BY state"""):
+            counts[row["state"]] = row["n"]
+        counts["pending"] = len(self.plan["scenarios"]) * len(TRAJECTORIES) - sum(counts.values())
+        return counts
+
+    def publish_status(self, status, reason=None):
+        payload = {
+            "plan_sha256": digest(self.plan), "batch_status": status, "pause_reason": reason,
+            "trajectories": self.counts(), "max_requests": self.budget,
+            "request_slots_reserved": self.used, "attempts_this_invocation": self.executed,
+        }
+        _atomic_write_text(self.directory / "llm_batch_status.json", json.dumps(payload, indent=2) + "\n")
+
+    def save_matrix(self, sid, matrix):
+        with self.db:
+            self.db.execute("INSERT OR REPLACE INTO matrices VALUES (?, ?)", (sid, encoded(matrix)))
+
+    def publish_results(self):
+        """Stream one completed scenario at a time and count costs across *all* attempts."""
+        counts = self.counts()
+        history, meters = [], []
+        for row in self.db.execute("""
+                SELECT a.id, a.scenario, a.trajectory, a.number, a.state, a.started, a.ended, a.error, a.meter,
+                       count(r.id) AS slots, coalesce(sum(r.retry),0) AS retries,
+                       count(r.id)-count(r.ended) AS unconfirmed
+                FROM attempts a LEFT JOIN requests r ON r.attempt=a.id GROUP BY a.id ORDER BY a.id"""):
+            meter = json.loads(row["meter"]) if row["meter"] else llm_benchmark.aggregate_usage_meters([])
+            meter.update(llm_calls=row["slots"], retry_count=row["retries"])
+            if row["unconfirmed"]:
+                meter.update(prompt_tokens=None, completion_tokens=None)
+            meters.append(meter)
+            history.append({k: row[k] for k in (
+                "id", "scenario", "trajectory", "number", "state", "started", "ended", "error", "slots", "unconfirmed"
+            )} | {"usage": meter})
+        suite = llm_benchmark.aggregate_usage_meters(meters)
+        suite["wall_clock_ms"] = round(sum(
+            (datetime.fromisoformat(row["ended"]) - datetime.fromisoformat(row["started"])).total_seconds() * 1000
+            for row in history
+        ), 2)
+        status = "completed_with_failures" if counts["failed"] else "completed"
+        payload = {
+            **self.plan, "plan_sha256": digest(self.plan), "batch_status": status,
+            "scenario_count": len(self.plan["scenarios"]), "suite_metrics": suite,
+            "max_requests": self.budget, "attempt_history": history, "checkpoint": CHECKPOINT,
+        }
+        target = self.directory / RESULTS
+        tmp = None
+        try:
+            with NamedTemporaryFile(mode="w", encoding="utf-8", dir=self.directory, delete=False) as fp:
+                tmp = Path(fp.name)
+                fp.write(encoded(payload)[:-1] + ',"matrices":{')
+                for index, scenario in enumerate(self.plan["scenarios"]):
+                    sid = scenario["scenario_id"]
+                    row = self.db.execute("SELECT matrix FROM matrices WHERE scenario=?", (sid,)).fetchone()
+                    if row is None:
+                        raise ValueError("缺少计划截点的矩阵，无法导出。")
+                    if index:
+                        fp.write(",")
+                    fp.write(json.dumps(sid) + ":" + row[0])
+                fp.write("}}\n")
+            os.replace(tmp, target)
+        finally:
+            if tmp is not None:
+                tmp.unlink(missing_ok=True)
+        self.publish_status(status)
+        return status, suite

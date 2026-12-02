@@ -24,6 +24,7 @@ from .store import ResearchStore, TERMINAL, utcnow
 from .persistence.contracts import ResearchRepository
 from .evaluation import AnnotationStore, BlindAnnotationInput, evaluate_library
 from .media_store import MediaAttachmentStore
+from .orchestration import OrchestrationStudio
 from .temporal_audit import audit_temporal_boundary
 from .workflow_designer import (
     design_medical_workflow,
@@ -64,6 +65,7 @@ class ResearchService:
         self.store.seed([json_model(case) for case in seed_cases()])
         for old in self.store.runs(active_only=True):
             self._emit(old["run_id"], "run.failed", "FAILED", {"error_code": "process_interrupted"})
+        self.orchestration = OrchestrationStudio(output_dir / "orchestration.sqlite3", research=self)
 
     @staticmethod
     def _validate_case(value: dict) -> dict:
@@ -379,6 +381,14 @@ class ResearchService:
         try:
             if cancelled():
                 raise WorkflowCancelled()
+            if generator is not None and hasattr(generator, "bind_execution_guard"):
+                generator.bind_execution_guard(
+                    cancel_check=cancelled,
+                    deadline_monotonic=started + self.run_timeout_seconds,
+                )
+            elif generator is not None:
+                generator.cancel_check = cancelled
+                generator.deadline_monotonic = started + self.run_timeout_seconds
             self._emit(run_id, "run.started", "INITIALIZING", {})
             report = json_model(execute(case, request, run_id, emit, cancelled, llm=generator))
             report["model_configuration"] = generator.configuration_snapshot if generator is not None else []
@@ -434,6 +444,7 @@ class ResearchService:
             for cancellation in self._cancels.values():
                 cancellation.set()
         self._pool.shutdown(wait=True, cancel_futures=False)
+        self.orchestration.close()
         self.settings.close()
         self.imports.clear()
         self.store.close()

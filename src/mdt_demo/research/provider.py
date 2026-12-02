@@ -4,7 +4,7 @@ from copy import deepcopy
 import ipaddress
 import json
 import time
-from typing import Callable
+from typing import Callable, Literal
 from urllib.parse import urlsplit
 
 import httpx
@@ -66,13 +66,27 @@ class RunLLM:
     """A frozen configuration per run. Never expose raw HTTP bodies or exception strings."""
 
     def __init__(self, config: LLMConfigInput, *, transport=None, resolver=resolve_addresses,
-                 response_format_mode: str | None = None):
+                 response_format_mode: str | None = None,
+                 thinking_mode: Literal["auto", "disabled", "enabled"] | None = None,
+                 cancel_check: Callable[[], bool] | None = None,
+                 deadline_monotonic: float | None = None):
         self._config = config.model_copy(deep=True)
         self._transport, self._resolver = transport, resolver
+        self.execution_source = "provider_http" if transport is None else "injected_transport"
+        self.before_http_attempt: Callable[[int], None] | None = None
+        self.after_http_attempt: Callable[[dict], None] | None = None
+        self.cancel_check = cancel_check
+        self.deadline_monotonic = deadline_monotonic
+        self.last_reasoning: str | None = None
+        # Only benchmark runs opt into per-attempt audit records.
+        self.attempt_log: list[dict] | None = None
         if response_format_mode is None:
             response_format_mode = default_response_format(config)
         if response_format_mode not in {"json_schema", "json_object"}:
             raise ValueError("response_format_mode must be 'json_schema' or 'json_object'")
+        if thinking_mode is None:
+            thinking_mode = "disabled" if is_deepseek_endpoint(config) else "auto"
+        self._thinking_mode = thinking_mode
         self._response_format_mode = response_format_mode
         self.metrics = {"llm_calls": 0, "retry_count": 0, "prompt_tokens": None, "completion_tokens": None}
         self.validation_telemetry = {
@@ -192,22 +206,47 @@ class RunLLM:
             else {"type": "json_object"}
         )
         try:
+            send_thinking = (
+                self._thinking_mode == "disabled"
+                or (self._thinking_mode == "auto" and is_deepseek_endpoint(config))
+            )
             for attempt in range(2):
+                if self.cancel_check is not None and self.cancel_check():
+                    from .engine import WorkflowCancelled
+                    raise WorkflowCancelled()
+                if attempt:
+                    time.sleep(0.1)
+                    if self.cancel_check is not None and self.cancel_check():
+                        from .engine import WorkflowCancelled
+                        raise WorkflowCancelled()
+                if self.before_http_attempt is not None:
+                    self.before_http_attempt(attempt)
+                started = time.monotonic()
                 self.metrics["llm_calls"] += 1
                 self.metrics["prompt_tokens"] = None
                 self.metrics["completion_tokens"] = None
                 if attempt:
                     self.metrics["retry_count"] += 1
-                    time.sleep(0.1)
                 payload = {
                     "model": config.model, "messages": request_messages,
                     "temperature": config.temperature, "max_tokens": config.max_output_tokens,
                     "response_format": response_format,
                 }
-                if is_deepseek_endpoint(config):
+                if send_thinking and is_deepseek_endpoint(config):
                     payload["thinking"] = {"type": "disabled"}
+                elif send_thinking and self._thinking_mode == "disabled":
+                    payload["thinking"] = {"type": "disabled"}
+                request_timeout = config.timeout_seconds
+                if self.deadline_monotonic is not None:
+                    remaining = self.deadline_monotonic - time.monotonic()
+                    if remaining <= 0:
+                        from .engine import WorkflowCancelled
+                        raise WorkflowCancelled()
+                    request_timeout = max(0.05, min(config.timeout_seconds, remaining))
+                valid = False
+                prompt_tokens = completion_tokens = None
                 try:
-                    with httpx.Client(timeout=config.timeout_seconds, transport=self._transport,
+                    with httpx.Client(timeout=request_timeout, transport=self._transport,
                                       follow_redirects=False, trust_env=False) as client:
                         response = client.post(
                             config.base_url + "/chat/completions", json=payload,
@@ -223,6 +262,9 @@ class RunLLM:
                             final_error = ProviderError("LLM_RATE_LIMIT", "模型服务限流，有限重试后仍未完成。", attempts=attempt + 1)
                         elif response.status_code >= 500:
                             final_error = ProviderError("LLM_PROVIDER_ERROR", "模型服务暂时不可用，有限重试后仍未完成。", attempts=attempt + 1)
+                        elif response.status_code == 400 and attempt == 0 and "thinking" in payload:
+                            send_thinking = False
+                            final_error = ProviderError("LLM_REQUEST_REJECTED", "模型服务拒绝 thinking 参数，已回退标准请求重试。", attempts=attempt + 1)
                         else:
                             raise ProviderError("LLM_REQUEST_REJECTED", "模型服务拒绝请求，请核对模型名、输出格式和生成参数。", attempts=attempt + 1)
                         continue
@@ -257,6 +299,9 @@ class RunLLM:
                             if track_telemetry and attempt == 0:
                                 self.validation_telemetry["first_attempt_http_or_refusal_failures"] += 1
                             raise ProviderError("LLM_REFUSED", "模型拒绝了本次资料审阅请求，已保留失败状态。", attempts=attempt + 1)
+                        reasoning = message.get("reasoning_content")
+                        if isinstance(reasoning, str) and reasoning.strip():
+                            self.last_reasoning = reasoning.strip()
                         if choice.get("finish_reason") not in {None, "stop"}:
                             raise ValueError("incomplete output")
                         content = message["content"]
@@ -284,6 +329,7 @@ class RunLLM:
                             self.validation_telemetry["first_attempt_valid"] += 1
                         else:
                             self.validation_telemetry["retry_recovered"] += 1
+                    valid = True
                     return result, {
                         "provider": config.provider, "model": config.model,
                         "prompt_version": prompt_version(self._response_format_mode),
@@ -291,6 +337,9 @@ class RunLLM:
                         "prompt_tokens": local_prompt_tokens if local_prompt_requests == attempt + 1 else None,
                         "completion_tokens": local_completion_tokens if local_completion_requests == attempt + 1 else None,
                     }
+                except ProviderError as exc:
+                    final_error = exc
+                    raise
                 except httpx.TimeoutException:
                     self._usage(None)
                     if track_telemetry and attempt == 0:
@@ -301,6 +350,15 @@ class RunLLM:
                     if track_telemetry and attempt == 0:
                         self.validation_telemetry["first_attempt_http_or_refusal_failures"] += 1
                     final_error = ProviderError("LLM_NETWORK_ERROR", "无法连接模型服务，请检查网络与服务地址。", attempts=attempt + 1)
+                finally:
+                    if self.attempt_log is not None:
+                        self.attempt_log.append({
+                            "attempt": attempt + 1, "error_code": None if valid else final_error.code,
+                            "wall_clock_ms": round((time.monotonic() - started) * 1000, 2),
+                            "prompt_tokens": prompt_tokens, "completion_tokens": completion_tokens,
+                        })
+                    if self.after_http_attempt is not None:
+                        self.after_http_attempt({**self.metrics, **self.usage_summary()})
             raise final_error
         except ProviderError:
             if track_telemetry:

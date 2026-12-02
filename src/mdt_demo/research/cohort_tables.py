@@ -33,10 +33,23 @@ def day_value(text):
     return int(number)
 
 
+STAGE_PREFIX = {
+    "diagnosis": "10",
+    "pathology": "20",
+    "procedure": "22",
+    "molecular_test": "25",
+    "imaging": "30",
+    "treatment": "50",
+    "medication": "55",
+    "follow_up": "60",
+}
+
+
 def event(source, table, line, key, kind, title, day, column, anchor, facts=None):
     facts = facts or {}
     return {
-        "event_id": f"{key}_{line}", "occurred_at": (ORIGIN + timedelta(days=day)).isoformat(),
+        "event_id": f"E{STAGE_PREFIX.get(kind, '90')}_{key}_{line:06d}",
+        "occurred_at": (ORIGIN + timedelta(days=day)).isoformat(),
         "event_type": kind, "title": title, "source": source["source_name"],
         "facts": {"offset_days": day, **facts}, "source_fields": {"offset_days": column, **{k: k for k in facts}},
         "source_record_id": f"{key}_{line}", "source_record_locator": f"{table}:line={line}",
@@ -159,7 +172,13 @@ def read_genie(directory: Path):
         patients[row["record_id"]] = row
     timelines, unplaced_rows, index = defaultdict(list), defaultdict(list), {}
     for line, row in tables[GENIE_INDEX]:
-        if row["first_index_ca_days"].strip() not in ("", "NA"):
+        raw_first_days = row["first_index_ca_days"].strip()
+        if raw_first_days in ("", "NA"):
+            continue
+        try:
+            if day_value(raw_first_days) != 0:
+                continue
+        except ValueError:
             continue
         pid = row["record_id"]
         if pid in index or pid not in patients:

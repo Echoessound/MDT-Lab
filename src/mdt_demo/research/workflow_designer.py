@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from collections import Counter
 
+from .canonical_rules import derive_cutoff_readiness
 from .consensus_metrics import compute_specialist_utilities
 from .engine import (
     REQUIRED,
@@ -156,18 +157,8 @@ def infer_semantic_completeness(case: ResearchCase, trigger_event_id: str | None
     current = current_fact_records(frozen)
     latest = current_fact_values(current)
     strict_missing = [key for key in required if latest.get(key) is not True]
-    inferred = []
-    if ("pathology_confirmed" in strict_missing and "pathology_confirmed" not in current
-            and "pathology_confirmed_missing_reason" not in current):
-        source = _dated_pathology_result(frozen, current, latest)
-        if source is not None:
-            evidence_id = f"{source.event_id}:histology"
-            inferred.append({
-                "fact_key": "pathology_confirmed", "fact_label": FACT_LABELS_ZH["pathology_confirmed"],
-                "inferred_value": True, "confidence": "derived", "rule_id": HISTOLOGY_RULE,
-                "source_event_id": source.event_id, "source_evidence_id": evidence_id,
-                "reason": f"{source.occurred_at} 的病理事件载有明确组织学分型，依据 {evidence_id} 映射研究资料标记。",
-            })
+    strict_set = set(strict_missing)
+    inferred = [item for item in derive_cutoff_readiness(frozen) if item["fact_key"] in strict_set]
 
     recommended = {item["fact_key"]: item["inferred_value"] for item in inferred}
     post_missing = [key for key in strict_missing if key not in recommended]
@@ -202,13 +193,14 @@ def semantic_extension(case: ResearchCase, completeness: dict) -> dict:
     if not completeness["can_auto_enrich"]:
         raise ValueError("No supported semantic extension is available")
     trigger = next(event for event in case.timeline if event.event_id == completeness["trigger_event_id"])
+    rule_ids = ", ".join(dict.fromkeys(item["rule_id"] for item in completeness["semantic_inferred"]))
     return {
         "event_id": completeness["extension_event_id"], "occurred_at": trigger.occurred_at.isoformat(),
         "event_type": trigger.event_type, "title": f"基于 {trigger.event_id} 已有证据的研究标记补齐",
         "facts": completeness["recommended_facts"],
         "source_record_locator": f"{case.case_id}@v{case.version}/{trigger.event_id}",
         "source_fields": {item["fact_key"]: item["source_evidence_id"] for item in completeness["semantic_inferred"]},
-        "time_note": f"按 {HISTOLOGY_RULE} 派生；与触发事件同日，技术排序紧随该截点。",
+        "time_note": f"按 {rule_ids or HISTOLOGY_RULE} 派生；与触发事件同日，技术排序紧随该截点。",
     }
 
 

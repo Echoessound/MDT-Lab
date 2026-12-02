@@ -56,7 +56,16 @@ def client(tmp_path):
 def test_tcga_cbioportal_tsv_template_import_and_unplaced_isolation(client):
     cap_res = client.get("/api/v2/datasets/capabilities")
     assert cap_res.status_code == 200
-    assert len(cap_res.json()["data"]) == 5
+    modalities = {item["modality_id"] for item in cap_res.json()["data"]}
+    assert len(cap_res.json()["data"]) >= 6
+    assert {
+        "nlst_screening",
+        "longitudinal_tables",
+        "oncology_cohort_tables",
+        "structured_case_bundle",
+        "real_medical_attachments",
+        "clinical_free_text",
+    } <= modalities
 
     tpl_res = client.get("/api/v2/datasets/template?source=tcga_cbioportal_tsv")
     assert tpl_res.status_code == 200

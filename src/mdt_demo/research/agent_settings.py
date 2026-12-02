@@ -52,6 +52,11 @@ class RunLLMGroup:
         self._generators = dict(generators)
         self._configurations = deepcopy(configurations)
 
+    def bind_execution_guard(self, *, cancel_check=None, deadline_monotonic: float | None = None) -> None:
+        for generator in self._generators.values():
+            generator.cancel_check = cancel_check
+            generator.deadline_monotonic = deadline_monotonic
+
     def __call__(self, context: dict) -> dict:
         generator = self._generators.get(context.get("agent_id"))
         if generator is None:

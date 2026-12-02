@@ -148,8 +148,11 @@ def load_annotations_file(path: Path | None) -> dict[str, dict]:
     """Validate keyed JSON, list JSON, and JSONL (adjudication.jsonl) annotation exports."""
     if path is None:
         return {}
-    text = path.read_text(encoding="utf-8")
-    if path.suffix.lower() == ".jsonl":
+    return parse_annotations_text(path.read_text(encoding="utf-8"), jsonl=path.suffix.lower() == ".jsonl")
+
+
+def parse_annotations_text(text: str, *, jsonl: bool) -> dict[str, dict]:
+    if jsonl:
         raw = [
             json.loads(line, object_pairs_hook=_unique_json_keys)
             for line in text.splitlines()
@@ -257,6 +260,7 @@ def export_paper_artifacts(output_dir: Path, evaluation: dict, provenance: dict 
         },
         "protocol_version": evaluation["protocol_version"],
         "execution_mode": evaluation["execution_mode"],
+        **{key: evaluation[key] for key in ("execution_source", "matrix_protocol_versions") if key in evaluation},
         "trigger_scope": evaluation["trigger_scope"],
         "family_count": evaluation["family_count"],
         "scenario_count": evaluation["scenario_count"],

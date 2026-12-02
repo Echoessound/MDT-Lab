@@ -1,5 +1,4 @@
-"""Build a complete Plan §6.4 reproducibility pack with family-stratified dev/test split,
-temporal boundary audit, paired 8-arm scores, error attribution, LaTeX table, and reproduce.md."""
+"""Build a reproducibility pack or rescore archived paired LLM outputs offline."""
 
 from __future__ import annotations
 
@@ -15,6 +14,7 @@ import sys
 from pydantic import __version__ as pydantic_version
 
 from mdt_demo.api_schemas import APIError
+from mdt_demo.research.archived_scoring import score_llm_archive
 from mdt_demo.research.cohort_freeze import (
     SourceSpec, inside_frozen_cohort, manifest_files, prepare_cohort, publish_cohort, rebuild_frozen_cohort, select_split,
 )
@@ -50,7 +50,16 @@ def build_repro_pack(
     case_family_map: dict[str, str] | None = None,
     frozen_cohort: Path | None = None,
     cohort_inputs: list[Path] | None = None,
+    llm_archive: Path | None = None,
 ) -> dict:
+    if llm_archive is not None:
+        if annotations_path is None:
+            raise ValueError("--llm-archive 需要 --annotations 指定独立参考文件。")
+        if (freeze_only or split_filter != "all"
+                or any(arg is not None for arg in (sources, trigger_scope, dev_ratio, split_seed, case_family_map))):
+            raise ValueError("--llm-archive 使用归档中的方法、队列和截点范围，不能重新选择来源或划分。")
+        return score_llm_archive(llm_archive, annotations_path, output_dir,
+                                 frozen_cohort=frozen_cohort, cohort_inputs=cohort_inputs)
     if split_filter not in {"all", "dev", "test"}:
         raise ValueError("split_filter 仅支持 all / dev / test。")
     if freeze_only and (annotations_path or split_filter != "all" or frozen_cohort):
@@ -246,6 +255,7 @@ def main() -> int:
     parser.add_argument("--split-filter", choices=["all", "dev", "test"], default="all")
     parser.add_argument("--annotations", type=Path, help="可选：独立盲标 JSON 或仲裁 adjudication.jsonl 文件")
     parser.add_argument("--output-dir", type=Path, required=True)
+    parser.add_argument("--llm-archive", type=Path, help="读取 llm_paired_results.json 与 --annotations 离线评分")
     args = parser.parse_args()
 
     try:
@@ -258,12 +268,17 @@ def main() -> int:
             sources=args.source, output_dir=args.output_dir, trigger_scope=args.triggers,
             dev_ratio=args.dev_ratio, split_seed=args.split_seed, annotations_path=args.annotations,
             split_filter=args.split_filter, freeze_only=args.freeze_only, case_family_map=family_map,
-            frozen_cohort=args.frozen_cohort, cohort_inputs=args.cohort_input,
+            frozen_cohort=args.frozen_cohort, cohort_inputs=args.cohort_input, llm_archive=args.llm_archive,
         )
     except APIError as exc:
         parser.exit(2, f"{exc.code}: {exc.message}\n")
     except (ValueError, OSError) as exc:
         parser.exit(2, f"{exc}\n")
+    if args.llm_archive is not None:
+        print(f"归档重评分完成 · {summary['output_dir']} · {summary['family_count']} 病例族 · "
+              f"{summary['scenario_count']} 截点（参考标注 {summary['annotated_scenario_count']}） · "
+              f"模型执行来源 {summary['execution_source']} · 共 {len(summary['artifacts'])} 个文件。")
+        return 0
     action = "队列已冻结" if args.freeze_only else "复现包已生成"
     print(
         f"{action}：{summary['output_dir']} · {summary['family_count']} 病例族 "

@@ -21,6 +21,7 @@ from .research.provider_api import router as provider_router, agents_router, pro
 from .research.provider import ProviderError
 from .research.dataset_registry_api import router as dataset_registry_router
 from .research.import_api import router as import_router
+from .research.orchestration_api import router as orchestration_router
 from .research.agent_settings import SettingsService
 from .research.secret_vault import SecretVault
 from .research.persistence.config import StorageConfig, create_repository
@@ -68,6 +69,7 @@ def create_app(output_dir: Path | None = None, *, event_delay: float | None = No
     app.include_router(agents_router)
     app.include_router(import_router)
     app.include_router(dataset_registry_router)
+    app.include_router(orchestration_router)
 
     @app.middleware("http")
     async def request_context(request: Request, call_next):

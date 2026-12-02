@@ -9,7 +9,7 @@ import { caseKindName } from './data-components';
 import type { ImportBatch, ImportPreview } from './schemas';
 import './dataset-console.css';
 
-const formats: Record<string, string> = { synthea_csv: '.zip', nlst_idc_zip: '.zip', tcia_nsclc_csv: '.csv', tcga_cbioportal_tsv: '.tsv,.txt,.csv', research_json: '.json' };
+const formats: Record<string, string> = { synthea_csv: '.zip', nlst_idc_zip: '.zip', msk_chord_zip: '.zip', tcia_nsclc_csv: '.csv', tcga_cbioportal_tsv: '.tsv,.txt,.csv', research_json: '.json' };
 const nowExpired = (preview: ImportPreview) => Date.parse(preview.expires_at) <= Date.now();
 const formatBytes = (bytes: number) => bytes >= 1024 * 1024
   ? `${(bytes / (1024 * 1024)).toLocaleString('zh-CN', { maximumFractionDigits: 1 })} MB`

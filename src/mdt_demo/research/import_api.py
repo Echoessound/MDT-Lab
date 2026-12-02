@@ -58,6 +58,13 @@ def template(source: str = Query("research_json")):
     from fastapi.responses import Response
     from .seeds import seed_cases
     import json
+    if source == "msk_chord_zip":
+        from .msk_chord import build_msk_chord_sample_zip
+        return Response(
+            build_msk_chord_sample_zip(),
+            media_type="application/zip",
+            headers={"Content-Disposition": 'attachment; filename="msk_chord_2024_template.zip"'},
+        )
     if source == "tcga_cbioportal_tsv":
         sample_tsv = "\n".join([
             "#Patient Identifier\tDiagnosis Age\tSex\tDiagnosis Date\tPathology Date\tCancer Type Detailed\tPathological T stage\tPathological N stage\tPathological M stage\tEGFR_STATUS\tKRAS_STATUS\tOS_MONTHS\tOS_STATUS",

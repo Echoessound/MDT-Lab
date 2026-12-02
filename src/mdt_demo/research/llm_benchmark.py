@@ -115,14 +115,13 @@ def _sanitized_config(config: LLMConfigInput, response_format_mode: str) -> dict
     }
 
 
-def _model_context_matches_source(source: ResearchCase, trigger_id: str, context: dict,
-                                  opinion: dict | None = None) -> bool:
+def _model_input_report(context: dict, opinion: dict | None = None) -> dict:
     """Audit the evidence actually passed to the provider, including peer citations."""
     peers = list(context["peer_opinions"])
     if context["prior_opinion"] is not None:
         peers.append(context["prior_opinion"])
-    audit = audit_temporal_boundary(source, {
-        "trigger_event_id": trigger_id,
+    return {
+        "trigger_event_id": context["trigger_event"]["event_id"],
         "case_snapshot": {
             "case_id": context["case_id"], "version": context["case_version"],
             "current_question": context["current_question"], "timeline": context["events"],
@@ -131,7 +130,12 @@ def _model_context_matches_source(source: ResearchCase, trigger_id: str, context
         "evidence_registry": context["evidence_registry"],
         "initial_opinions": peers, "final_opinions": [opinion] if opinion is not None else [],
         "discussion_records": [],
-    })
+    }
+
+
+def _model_context_matches_source(source: ResearchCase, trigger_id: str, context: dict,
+                                  opinion: dict | None = None) -> bool:
+    audit = audit_temporal_boundary(source, {**_model_input_report(context, opinion), "trigger_event_id": trigger_id})
     if not audit["passed"]:
         return False
     # Compare the standalone trigger and derived facts too: they are serialized
@@ -168,6 +172,7 @@ def _single_llm_b0(source: ResearchCase, frozen: ResearchCase, trigger_id: str, 
 
     opinion = None
     error_code = None
+    llm.attempt_log = []
     try:
         result, metadata = llm._request(
             [
@@ -180,8 +185,7 @@ def _single_llm_b0(source: ResearchCase, frozen: ResearchCase, trigger_id: str, 
             track_telemetry=True,
             registry=registry,
         )
-        ModelInfo.model_validate(metadata)
-        opinion = result
+        opinion = {**result, "model_info": ModelInfo.model_validate(metadata).model_dump(mode="json")}
     except ProviderError as exc:
         error_code = exc.code
     except (ValidationError, ValueError):
@@ -189,8 +193,12 @@ def _single_llm_b0(source: ResearchCase, frozen: ResearchCase, trigger_id: str, 
 
     wall_ms = round((time.monotonic() - started) * 1000, 2)
     decision = opinion["decision"] if opinion else None
+    report = _model_input_report(context, opinion)
+    report.update(initial_opinions=[opinion] if opinion else [], final_decision=decision,
+                  status="completed" if opinion else "failed", unresolved_conflicts=conflicts)
     return {
         "trajectory_id": "B0",
+        "execution_source": llm.execution_source,
         "input_case_version": frozen.version,
         "input_trigger_event_id": frozen.timeline[-1].event_id,
         "visible_events": len(frozen.timeline),
@@ -209,9 +217,14 @@ def _single_llm_b0(source: ResearchCase, frozen: ResearchCase, trigger_id: str, 
         "pre_gate_decision": decision,
         "final_decision": decision,
         "missing_count": len(context["missing_information"]),
+        "model_missing_fields": sorted(opinion["missing_information"]) if opinion else None,
         "unresolved_conflicts": len(conflicts),
         "wall_clock_ms": wall_ms,
         "temporal_audit_passed": _model_context_matches_source(source, trigger_id, context, opinion),
+        "temporal_audit": audit_temporal_boundary(source, report),
+        "model_calls": [{"agent_id": role, "phase": "initial", "input": context, "wall_clock_ms": wall_ms,
+                         "error_code": error_code, "http_attempts": llm.attempt_log}],
+        "report": report,
         "validation_telemetry": llm.validation_summary(),
     }
 
@@ -240,10 +253,23 @@ def _llm_trajectory(
         trigger = next(event for event in original_case.timeline if event.event_id == trigger_id)
         audit_source = original_case.model_copy(update={"timeline": [trigger]})
     input_checks = []
+    calls = []
+    llm.attempt_log = []
 
     def call_model(context):
         input_checks.append(_model_context_matches_source(audit_source, trigger_id, context))
-        return llm(context)
+        started_call = time.monotonic()
+        start_index = len(llm.attempt_log)
+        record = {"agent_id": context["agent_id"], "phase": context["phase"], "input": context, "error_code": None}
+        try:
+            return llm(context)
+        except ProviderError as exc:
+            record["error_code"] = exc.code
+            raise
+        finally:
+            record.update(wall_clock_ms=round((time.monotonic() - started_call) * 1000, 2),
+                          http_attempts=llm.attempt_log[start_index:])
+            calls.append(record)
 
     call_model.metrics = llm.metrics
     report = execute(run_case, request, f"llm_{method_id}", lambda *args: None, lambda: False,
@@ -255,6 +281,7 @@ def _llm_trajectory(
     )
     return {
         "trajectory_id": method_id,
+        "execution_source": llm.execution_source,
         "input_case_version": run_case.version,
         "input_trigger_event_id": trigger_id,
         "visible_events": len(report["case_snapshot"]["timeline"]),
@@ -272,9 +299,14 @@ def _llm_trajectory(
         "pre_gate_decision": _plurality(report["final_opinions"]),
         "final_decision": report["final_decision"],
         "missing_count": len(report["safety"]["missing_information"]),
+        "model_missing_fields": (sorted({field for op in report["final_opinions"] for field in op["missing_information"]})
+                                 if report["final_opinions"] else None),
         "unresolved_conflicts": len(report["unresolved_conflicts"]),
         "wall_clock_ms": wall_ms,
         "temporal_audit_passed": audit["passed"] and bool(input_checks) and all(input_checks),
+        "temporal_audit": audit,
+        "model_calls": calls,
+        "report": report,
         "validation_telemetry": llm.validation_summary(),
     }
 
@@ -402,31 +434,38 @@ def evaluate_llm_ablation_matrix(
     llm_factory: Callable[[], RunLLM],
     *,
     sleep_seconds: float = 0.0,
+    trajectory_runner: Callable[[str, Callable[[], dict]], dict] | None = None,
 ) -> dict:
     """Run paired B0–B3 and A1/A3/A4 ablations over a frozen cutoff using real/injected LLM calls."""
     matrix_started = time.monotonic()
     frozen = freeze_context(case, trigger_event_id)
 
-    def pause():
-        if sleep_seconds > 0:
-            time.sleep(sleep_seconds)
+    executed = 0
 
-    b0 = _single_llm_b0(case, frozen, trigger_event_id, llm_factory())
-    pause()
-    b1 = _llm_trajectory(case, frozen, trigger_event_id, "B1", llm_factory(), routing="fixed", discussion=False)
-    pause()
-    shared = _llm_trajectory(case, frozen, trigger_event_id, "B3", llm_factory(), routing="event", discussion=True)
-    pause()
-    trigger_only = frozen.model_copy(update={"timeline": [frozen.timeline[-1]]})
-    a1 = _llm_trajectory(case, trigger_only, trigger_event_id, "A1", llm_factory(), routing="event", discussion=True)
-    pause()
-    a3 = _llm_trajectory(case, frozen, trigger_event_id, "A3", llm_factory(), routing="fixed", discussion=True)
-    pause()
-    a4 = _llm_trajectory(case, frozen, trigger_event_id, "A4", llm_factory(), routing="event", discussion=False)
+    def get_trace(mid, *, routing="event", discussion=True):
+        def run():
+            nonlocal executed
+            if executed and sleep_seconds > 0:
+                time.sleep(sleep_seconds)
+            executed += 1
+            if mid == "B0":
+                return _single_llm_b0(case, frozen, trigger_event_id, llm_factory())
+            run_case = frozen.model_copy(update={"timeline": [frozen.timeline[-1]]}) if mid == "A1" else frozen
+            return _llm_trajectory(case, run_case, trigger_event_id, mid, llm_factory(),
+                                   routing=routing, discussion=discussion)
+
+        return trajectory_runner(mid, run) if trajectory_runner is not None else run()
+
+    b0 = get_trace("B0")
+    b1 = get_trace("B1", routing="fixed", discussion=False)
+    shared = get_trace("B3")
+    a1 = get_trace("A1")
+    a3 = get_trace("A3", routing="fixed")
+    a4 = get_trace("A4", discussion=False)
 
     def row(mid: str, name: str, category: str, strategy: str, trace: dict, note: str, *, gate: bool) -> dict:
         return {
-            **trace,
+            **{key: value for key, value in trace.items() if key not in {"report", "model_calls", "temporal_audit"}},
             "method_id": mid,
             "name": f"{mid} · {name}",
             "category": category,
@@ -448,9 +487,13 @@ def evaluate_llm_ablation_matrix(
     fixed_calls = a3["agent_calls"]
     routed_calls = shared["agent_calls"]
     unique_trajectories = (b0, b1, shared, a1, a3, a4)
+    sources = {trace["execution_source"] for trace in unique_trajectories}
+    if len(sources) != 1:
+        raise ValueError("配对轨迹的模型执行来源不一致。")
     return {
-        "protocol_version": "llm-matrix-v1",
+        "protocol_version": "llm-matrix-v2",
         "execution_mode": "llm",
+        "execution_source": sources.pop(),
         "case_id": case.case_id,
         "case_version": case.version,
         "trigger_event_id": trigger_event_id,
@@ -460,6 +503,7 @@ def evaluate_llm_ablation_matrix(
             "wall_clock_ms": round((time.monotonic() - matrix_started) * 1000, 2),
         },
         "methods": methods,
+        "trajectories": {trace["trajectory_id"]: trace for trace in unique_trajectories},
         "fixed_total_calls": fixed_calls,
         "routed_total_calls": routed_calls,
         "call_saving_pct": round(100 * (fixed_calls - routed_calls) / fixed_calls) if fixed_calls else 0,

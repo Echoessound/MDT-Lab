@@ -10,6 +10,7 @@ from .datasets import CATALOG, MAX_UPLOAD_BYTES
 ALLOWED_HOSTS = {
     "synthetichealth.github.io", "wiki.cancerimagingarchive.net",
     "www.cancerimagingarchive.net", "cancerimagingarchive.net",
+    "raw.githubusercontent.com", "media.githubusercontent.com",
 }
 
 

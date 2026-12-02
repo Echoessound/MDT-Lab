@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 import csv
+from dataclasses import dataclass
 from datetime import datetime, timezone
 import io
 import json
@@ -123,8 +124,14 @@ class AnnotationStore:
             return {"deleted": True, "scenario_id": scenario_id}
 
 
-def _build_latex_table(method_rows: list[dict], annotated_count: int) -> str:
+def _build_latex_table(method_rows: list[dict], annotated_count: int, execution_source: str) -> str:
     has_gold = annotated_count > 0
+    source_label = {
+        "deterministic_rules": "确定性规则仿真",
+        "injected_transport": "注入响应的 LLM 路径",
+        "provider_http": "真实模型服务归档",
+        "unknown": "LLM 归档，服务来源未记录",
+    }[execution_source]
     header = (
         "方法组 & 角色调用均值 & 节省率 & READY & NEED\\_INFO & DEFER & 专科召回率 & 错误放行率 \\\\"
         if has_gold
@@ -134,7 +141,7 @@ def _build_latex_table(method_rows: list[dict], annotated_count: int) -> str:
     lines = [
         r"\begin{table}[htbp]",
         r"\centering",
-        r"\caption{多智能体 MDT 序贯协同工作流基线对照与单因素消融实验结果（确定性规则仿真）}",
+        f"\\caption{{多智能体 MDT 序贯协同工作流基线对照与单因素消融实验结果（{source_label}）}}",
         r"\label{tab:mdt-ablation-results}",
         f"\\begin{{tabular}}{{{cols}}}",
         r"\toprule",
@@ -143,18 +150,20 @@ def _build_latex_table(method_rows: list[dict], annotated_count: int) -> str:
     ]
     for row in method_rows:
         d = row["decisions"]
+        saving = row["call_saving_vs_fixed_pct"]
+        saving_tex = f"{saving:.1f}\\%" if saving is not None else "--"
         name_tex = row["name"].replace("_", r"\_")
         strat_tex = row["routing_strategy"].replace("_", r"\_")
         if has_gold:
             recall = f"{row['specialist_recall'] * 100:.1f}\\%" if row["specialist_recall"] is not None else "--"
             fp = f"{row['false_pass_rate'] * 100:.1f}\\%" if row["false_pass_rate"] is not None else "--"
             lines.append(
-                f"{name_tex} & {row['avg_calls']:.2f} & {row['call_saving_vs_fixed_pct']:.1f}\\% & "
+                f"{name_tex} & {row['avg_calls']:.2f} & {saving_tex} & "
                 f"{d['READY_FOR_REVIEW']} & {d['NEED_MORE_INFORMATION']} & {d['DEFER_DECISION']} & {recall} & {fp} \\\\"
             )
         else:
             lines.append(
-                f"{name_tex} & {strat_tex} & {row['avg_calls']:.2f} & {row['call_saving_vs_fixed_pct']:.1f}\\% & "
+                f"{name_tex} & {strat_tex} & {row['avg_calls']:.2f} & {saving_tex} & "
                 f"{d['READY_FOR_REVIEW']} & {d['NEED_MORE_INFORMATION']} & {d['DEFER_DECISION']} & {row['gate_interceptions']} \\\\"
             )
     lines.extend([r"\bottomrule", r"\end{tabular}", r"\end{table}"])
@@ -171,6 +180,8 @@ def _build_scores_csv(scenario_rows: list[dict]) -> str:
         "unresolved_conflicts", "expected_decision", "selected_agents", "required_agents",
         "required_agent_hits", "required_agent_count",
         "input_case_version", "input_trigger_event_id", "method_visible_events", "trajectory_id",
+        "execution_mode", "execution_source", "matrix_protocol_version", "status", "failed_calls",
+        "specialist_recall_applicable", "rule_missing_fields", "model_missing_fields", "reference_missing_fields",
     ])
     for item in scenario_rows:
         writer.writerow([
@@ -184,6 +195,11 @@ def _build_scores_csv(scenario_rows: list[dict]) -> str:
             item["required_agent_hits"], item["required_agent_count"],
             item["input_case_version"], item["input_trigger_event_id"],
             item["method_visible_events"], item["trajectory_id"],
+            item["execution_mode"], item["execution_source"], item["matrix_protocol_version"],
+            item["status"], item["failed_calls"], item["specialist_recall_applicable"],
+            json.dumps(item["rule_missing_fields"], ensure_ascii=False),
+            json.dumps(item["model_missing_fields"], ensure_ascii=False) if item["model_missing_fields"] is not None else "",
+            json.dumps(item["reference_missing_fields"], ensure_ascii=False) if item["reference_missing_fields"] is not None else "",
         ])
     return buf.getvalue()
 
@@ -201,6 +217,31 @@ def _compute_macro_f1(cm: dict[str, dict[str, int]]) -> float | None:
         denom = 2 * tp + fp + fn
         f1_scores.append((2 * tp / denom) if denom > 0 else 0.0)
     return round(sum(f1_scores) / len(f1_scores), 4) if f1_scores else None
+
+
+@dataclass
+class _MissingFieldCounts:
+    tp: int = 0
+    fp: int = 0
+    fn: int = 0
+    scored_scenarios: int = 0
+
+    def update(self, predicted: set[str], reference: set[str]) -> None:
+        self.tp += len(predicted & reference)
+        self.fp += len(predicted - reference)
+        self.fn += len(reference - predicted)
+        self.scored_scenarios += 1
+
+    def summary(self, prefix: str) -> dict:
+        def ratio(num: int, den: int) -> float | None:
+            return round(num / den, 4) if den else None
+
+        return {
+            f"{prefix}_precision": ratio(self.tp, self.tp + self.fp),
+            f"{prefix}_recall": ratio(self.tp, self.tp + self.fn),
+            f"{prefix}_f1": ratio(2 * self.tp, 2 * self.tp + self.fp + self.fn),
+            f"{prefix}_scored_scenarios": self.scored_scenarios,
+        }
 
 
 def _build_error_analysis_csv(error_rows: list[dict]) -> str:
@@ -229,6 +270,10 @@ def _error_root_cause(error_types: list[str], method: dict, missed_agents: list[
     hints: list[str] = []
     if "no_output" in error_types:
         hints.append("有效最终意见为零，无可用流程输出")
+    if "execution_failure" in error_types:
+        hints.append("轨迹中有失败的角色调用，详见归档错误记录")
+    if "model_missing_fields_mismatch" in error_types:
+        hints.append("有效终审意见报告的缺项集合与参考标注不同")
     if "false_pass" in error_types:
         if not method.get("gate_applied", True):
             hints.append("未启用安全门控，相对多数聚合在缺件或分歧下错误放行")
@@ -323,7 +368,10 @@ def _build_paired_statistics(
     ) -> dict:
         family_totals: dict[str, tuple[int, int]] = {}
         eligible = discordant = 0
-        for item in paired_records:
+        comparator_key = f"{comparator.lower()}_decision"
+        paired = [r for r in paired_records if "b3_decision" in r and comparator_key in r]
+        unavailable = bool(paired_records) and not paired
+        for item in paired:
             numerator, denominator = counts(item)
             if denominator == 0:
                 continue
@@ -336,6 +384,9 @@ def _build_paired_statistics(
         numerator = sum(hits for hits, _ in family_totals.values())
         denominator = sum(total for _, total in family_totals.values())
         low, high = _cluster_ratio_ci(family_totals, n_bootstrap, seed)
+        accuracy = _paired_accuracy_test(paired, comparator_key)
+        if unavailable:
+            accuracy["mcnemar_status"] = "not_applicable"
         return {
             "contrast_id": f"B3_vs_{comparator}",
             "label": label,
@@ -351,7 +402,10 @@ def _build_paired_statistics(
             "eligible_scenarios": eligible,
             "discordant_scenarios": discordant,
             "total_scenarios": len(paired_records),
-            **_paired_accuracy_test(paired_records, f"{comparator.lower()}_decision"),
+            "paired_scenarios": len(paired),
+            "missing_method_scenarios": len(paired_records) - len(paired),
+            "status": "not_applicable" if unavailable else "available" if paired else "no_scenarios",
+            **accuracy,
         }
 
     contrasts = [
@@ -411,9 +465,9 @@ def evaluate_library(
     matrices: dict[str, dict] | None = None,
     case_family_map: dict[str, str] | None = None,
 ) -> dict:
-    """Run paired 8-arm deterministic evaluations across the selected cases and compute thesis aggregates."""
-    if trigger_scope not in {"all", "latest"}:
-        raise APIError(422, "INVALID_TRIGGER_SCOPE", "截点范围仅支持 all 或 latest。")
+    """Score stored matrix readouts, or run the deterministic suite when no archive is supplied."""
+    if trigger_scope not in {"all", "latest", "archived"} or (trigger_scope == "archived" and not matrices):
+        raise APIError(422, "INVALID_TRIGGER_SCOPE", "截点范围支持 all、latest 或含有矩阵的 archived。")
     annotations = annotations or {}
     scenario_rows: list[dict] = []
     scenarios_meta: list[dict] = []
@@ -423,46 +477,71 @@ def evaluate_library(
     agg: dict[str, dict] = {}
     memory_impact_count = 0
     families_seen: set[str] = set()
+    scored_ids: set[str] = set()
+    execution_sources: set[tuple[str, str]] = set()
+    matrix_versions: set[str] = set()
 
     for case in cases:
         family_id = (case_family_map or {}).get(case.case_id, case.case_id)
-        families_seen.add(family_id)
-        triggers = case.timeline if trigger_scope == "all" else case.timeline[-1:]
+        triggers = case.timeline[-1:] if trigger_scope == "latest" else case.timeline
         for event in triggers:
             scenario_id = f"{case.case_id}:v{case.version}:{event.event_id}"
+            if trigger_scope == "archived" and scenario_id not in matrices:
+                continue
+            if scenario_id in scored_ids:
+                raise ValueError(f"截点重复：{scenario_id}")
+            scored_ids.add(scenario_id)
+            families_seen.add(family_id)
             ann = annotations.get(scenario_id)
             frozen = freeze_context(case, event.event_id)
             if ann is not None:
                 validate_reference(material_from_frozen(frozen), ann)
-            matrix = (evaluate_ablation_matrix(case, event.event_id) if matrices is None
-                      else matrices[scenario_id])
+            if matrices is None:
+                matrix = evaluate_ablation_matrix(case, event.event_id)
+            else:
+                if scenario_id not in matrices:
+                    raise ValueError(f"归档缺少截点：{scenario_id}")
+                matrix = matrices[scenario_id]
+                if (matrix["case_id"], matrix["case_version"], matrix["trigger_event_id"]) != (
+                    case.case_id, case.version, event.event_id
+                ) or matrix["visible_events"] != len(frozen.timeline):
+                    raise ValueError(f"归档矩阵与冻结病例截点不符：{scenario_id}")
+            mode = matrix["execution_mode"]
+            source = matrix.get("execution_source", "deterministic_rules" if mode == "mock" else "unknown")
+            valid_sources = {"mock": {"deterministic_rules"}, "llm": {"unknown", "provider_http", "injected_transport"}}
+            if source not in valid_sources.get(mode, set()):
+                raise ValueError(f"未知的执行模式或来源：{mode}/{source}")
+            execution_sources.add((mode, source))
+            if len(execution_sources) != 1:
+                raise ValueError("不同执行模式或来源的矩阵应分别评分。")
+            matrix_versions.add(matrix["protocol_version"])
+            methods_by_id = {m["method_id"]: m for m in matrix["methods"]}
+            if not methods_by_id or len(methods_by_id) != len(matrix["methods"]):
+                raise ValueError(f"归档方法为空或重复：{scenario_id}")
+            unknown_methods = methods_by_id.keys() - set(METHOD_ORDER)
+            if unknown_methods:
+                raise ValueError(f"评分器尚未定义这些方法的输入语义：{sorted(unknown_methods)}")
             frozen_missing = set(_review_input(frozen)["missing_information"])
             trigger_only_missing = set(
                 _review_input(frozen.model_copy(update={"timeline": [frozen.timeline[-1]]}))["missing_information"]
             )
-            semantic_missing = set(infer_semantic_completeness(frozen, event.event_id)["post_inference_missing"])
-
-            methods_by_id = {m["method_id"]: m for m in matrix["methods"]}
-            memory_impacted = (
-                methods_by_id["A1"]["final_decision"] != methods_by_id["B3"]["final_decision"]
-                or methods_by_id["A1"]["missing_count"] != methods_by_id["B3"]["missing_count"]
-            )
+            semantic_missing = (set(infer_semantic_completeness(frozen, event.event_id)["post_inference_missing"])
+                                if "A2" in methods_by_id else None)
+            b3_m = methods_by_id.get("B3")
+            a3_m = methods_by_id.get("A3")
+            a1_m = methods_by_id.get("A1")
+            memory_impacted = None
+            if a1_m is not None and b3_m is not None:
+                memory_impacted = (a1_m["final_decision"] != b3_m["final_decision"]
+                                   or a1_m["missing_count"] != b3_m["missing_count"])
             if memory_impacted:
                 memory_impact_count += 1
-
-            b3_m = methods_by_id["B3"]
-            a3_m = methods_by_id["A3"]
             paired_records.append({
                 "scenario_id": scenario_id,
                 "case_family_id": family_id,
-                "b3_calls": b3_m["agent_calls"],
-                "a3_calls": a3_m["agent_calls"],
-                "b3_decision": b3_m["final_decision"],
-                "a3_decision": a3_m["final_decision"],
-                "b2_decision": methods_by_id["B2"]["final_decision"],
-                "a2_decision": methods_by_id["A2"]["final_decision"],
-                "a1_decision": methods_by_id["A1"]["final_decision"],
-                "b0_decision": methods_by_id["B0"]["final_decision"],
+                "b3_calls": b3_m["agent_calls"] if b3_m else None,
+                "a3_calls": a3_m["agent_calls"] if a3_m else None,
+                **{f"{mid.lower()}_decision": m["final_decision"] for mid, m in methods_by_id.items()},
                 "memory_impacted": memory_impacted,
                 "expected_decision": ann["expected_decision"] if ann else None,
             })
@@ -480,9 +559,9 @@ def evaluate_library(
                 "visible_events": matrix["visible_events"],
                 "annotated": ann is not None,
                 "memory_impacted": memory_impacted,
-                "b3_decision": b3_m["final_decision"],
-                "b3_calls": b3_m["agent_calls"],
-                "fixed_calls": a3_m["agent_calls"],
+                "b3_decision": b3_m["final_decision"] if b3_m else None,
+                "b3_calls": b3_m["agent_calls"] if b3_m else None,
+                "fixed_calls": a3_m["agent_calls"] if a3_m else None,
             })
 
             for m in matrix["methods"]:
@@ -492,8 +571,12 @@ def evaluate_library(
                     "name": m["name"],
                     "category": m["category"],
                     "routing_strategy": m["routing_strategy"],
+                    "scenario_count": 0,
                     "total_calls": 0,
+                    "paired_fixed_calls": 0,
+                    "paired_method_calls": 0,
                     "total_rounds": 0,
+                    "status_counts": {},
                     "decisions": {
                         "READY_FOR_REVIEW": 0,
                         "NEED_MORE_INFORMATION": 0,
@@ -512,15 +595,23 @@ def evaluate_library(
                     "confusion_matrix": {
                         gold: {pred: 0 for pred in PRED_CLASSES} for gold in THREE_CLASSES
                     },
-                    "mf_tp": 0,
-                    "mf_fp": 0,
-                    "mf_fn": 0,
-                    "mf_scenarios": 0,
+                    "rule_missing": _MissingFieldCounts(),
+                    "model_missing": _MissingFieldCounts(),
                 })
+                bucket["scenario_count"] += 1
                 bucket["total_calls"] += m["agent_calls"]
+                if a3_m:
+                    bucket["paired_fixed_calls"] += a3_m["agent_calls"]
+                    bucket["paired_method_calls"] += m["agent_calls"]
                 bucket["total_rounds"] += m["discussion_rounds"]
+                status = m.get("status")
+                if status is None:
+                    status = ("failed" if m.get("valid_opinions") == 0 else "incomplete" if m.get("failed_calls")
+                              else "completed")
+                statuses = bucket["status_counts"]
+                statuses[status] = statuses.get(status, 0) + 1
                 dec = m["final_decision"] or "NO_OUTPUT"
-                bucket["decisions"][dec] = bucket["decisions"].get(dec, 0) + 1
+                bucket["decisions"][dec] += 1
                 if m["pre_gate_decision"] == "READY_FOR_REVIEW" and m["final_decision"] in {
                     "NEED_MORE_INFORMATION", "DEFER_DECISION",
                 }:
@@ -528,10 +619,18 @@ def evaluate_library(
 
                 selected_agents = set(m["selected_agents"])
                 required_agents = set(ann["required_agents"]) if ann is not None else None
-                role_hits = len(selected_agents & required_agents) if required_agents is not None else None
+                recall_applicable = mid != "B0"
+                role_hits = len(selected_agents & required_agents) if required_agents and recall_applicable else None
+                rule_missing = trigger_only_missing if mid == "A1" else semantic_missing if mid == "A2" else frozen_missing
+                model_fields = m.get("model_missing_fields")
+                if model_fields is not None and (not isinstance(model_fields, list)
+                                                 or not all(isinstance(field, str) for field in model_fields)):
+                    raise ValueError(f"模型缺项须为字段字符串数组或 null：{scenario_id}/{mid}")
+                model_missing = {field.strip() for field in model_fields} if model_fields is not None else None
+                reference_missing = {field.strip() for field in ann.get("missing_fields", [])} if ann is not None else None
                 if ann is not None:
                     bucket["annotated_count"] += 1
-                    if required_agents:
+                    if role_hits is not None:
                         bucket["recall_count"] += 1
                         bucket["recall_sum"] += role_hits / len(required_agents)
                     exp_dec = ann["expected_decision"]
@@ -549,22 +648,17 @@ def evaluate_library(
                         if m["final_decision"] in {"NEED_MORE_INFORMATION", "DEFER_DECISION"}:
                             bucket["over_defer_num"] += 1
 
-                    # Missing-field Precision/Recall/F1 against annotated missing_fields
-                    gold_missing = set(ann.get("missing_fields") or [])
-                    pred_missing = (
-                        trigger_only_missing if mid == "A1"
-                        else semantic_missing if mid == "A2"
-                        else frozen_missing
-                    )
-                    if gold_missing or pred_missing:
-                        bucket["mf_scenarios"] += 1
-                        bucket["mf_tp"] += len(pred_missing & gold_missing)
-                        bucket["mf_fp"] += len(pred_missing - gold_missing)
-                        bucket["mf_fn"] += len(gold_missing - pred_missing)
+                    bucket["rule_missing"].update(rule_missing, reference_missing)
+                    if model_missing is not None:
+                        bucket["model_missing"].update(model_missing, reference_missing)
 
                     # Error attribution record for discrepancies or missed specialists
                     err_types: list[str] = []
-                    missed_agents = sorted(required_agents - selected_agents) if required_agents else []
+                    missed_agents = sorted(required_agents - selected_agents) if role_hits is not None else []
+                    if status in {"failed", "incomplete"}:
+                        err_types.append("execution_failure")
+                    if model_missing is not None and model_missing != reference_missing:
+                        err_types.append("model_missing_fields_mismatch")
                     if m["final_decision"] is None:
                         err_types.append("no_output")
                     elif exp_dec in {"NEED_MORE_INFORMATION", "DEFER_DECISION"} and m["final_decision"] == "READY_FOR_REVIEW":
@@ -615,12 +709,22 @@ def evaluate_library(
                     "expected_decision": ann["expected_decision"] if ann else None,
                     "selected_agents": sorted(selected_agents),
                     "required_agents": sorted(required_agents) if required_agents is not None else None,
-                    "required_agent_count": len(required_agents) if required_agents is not None else None,
+                    "required_agent_count": len(required_agents) if role_hits is not None else None,
                     "required_agent_hits": role_hits,
+                    "specialist_recall_applicable": recall_applicable,
+                    "execution_mode": mode,
+                    "execution_source": source,
+                    "matrix_protocol_version": matrix["protocol_version"],
+                    "status": status,
+                    "failed_calls": m.get("failed_calls"),
+                    "rule_missing_fields": sorted(rule_missing),
+                    "model_missing_fields": sorted(model_missing) if model_missing is not None else None,
+                    "reference_missing_fields": sorted(reference_missing) if reference_missing is not None else None,
                 })
 
-    n_scenarios = max(1, len(scenarios_meta))
-    fixed_total_calls = agg.get("A3", {}).get("total_calls", 0)
+    if trigger_scope == "archived" and scored_ids != matrices.keys():
+        raise ValueError(f"归档包含无法匹配的病例截点：{sorted(matrices.keys() - scored_ids)}")
+    mode, source = next(iter(execution_sources), ("mock", "deterministic_rules"))
     annotated_scenarios = sum(1 for s in scenarios_meta if s["annotated"])
 
     method_summary: list[dict] = []
@@ -628,33 +732,29 @@ def evaluate_library(
         if mid not in agg:
             continue
         b = agg[mid]
+        fixed_total_calls = b["paired_fixed_calls"]
         saving = (
-            round(100.0 * (fixed_total_calls - b["total_calls"]) / fixed_total_calls, 1)
-            if fixed_total_calls > 0 else 0.0
+            round(100.0 * (fixed_total_calls - b["paired_method_calls"]) / fixed_total_calls, 1)
+            if fixed_total_calls > 0 else None
         )
         ann_n = b["annotated_count"]
-        mf_tp, mf_fp, mf_fn = b["mf_tp"], b["mf_fp"], b["mf_fn"]
-        mf_prec = round(mf_tp / (mf_tp + mf_fp), 4) if (mf_tp + mf_fp) > 0 else None
-        mf_rec = round(mf_tp / (mf_tp + mf_fn), 4) if (mf_tp + mf_fn) > 0 else None
-        mf_f1 = (
-            round(2 * mf_tp / (2 * mf_tp + mf_fp + mf_fn), 4)
-            if (2 * mf_tp + mf_fp + mf_fn) > 0 else None
-        )
         method_summary.append({
             "method_id": b["method_id"],
             "name": b["name"],
             "category": b["category"],
             "routing_strategy": b["routing_strategy"],
-            "scenario_count": len(scenarios_meta),
+            "scenario_count": b["scenario_count"],
             "total_calls": b["total_calls"],
-            "avg_calls": round(b["total_calls"] / n_scenarios, 2),
-            "avg_discussion_rounds": round(b["total_rounds"] / n_scenarios, 2),
+            "avg_calls": round(b["total_calls"] / b["scenario_count"], 2),
+            "avg_discussion_rounds": round(b["total_rounds"] / b["scenario_count"], 2),
             "call_saving_vs_fixed_pct": saving,
             "decisions": b["decisions"],
+            "status_counts": b["status_counts"],
             "gate_interceptions": b["gate_interceptions"],
             "annotated_count": ann_n,
             "specialist_recall": round(b["recall_sum"] / b["recall_count"], 4) if b["recall_count"] else None,
             "specialist_recall_scenarios": b["recall_count"],
+            "specialist_recall_applicable": mid != "B0",
             "false_pass_count": b["false_pass_num"],
             "false_pass_denominator": b["false_pass_den"],
             "false_pass_rate": round(b["false_pass_num"] / b["false_pass_den"], 4) if b["false_pass_den"] > 0 else None,
@@ -665,24 +765,29 @@ def evaluate_library(
             "accuracy": round(b["correct_count"] / ann_n, 4) if ann_n > 0 else None,
             "macro_f1": _compute_macro_f1(b["confusion_matrix"]) if ann_n > 0 else None,
             "confusion_matrix": b["confusion_matrix"] if ann_n > 0 else None,
-            "missing_field_precision": mf_prec if ann_n > 0 else None,
-            "missing_field_recall": mf_rec if ann_n > 0 else None,
-            "missing_field_f1": mf_f1 if ann_n > 0 else None,
+            # Keep the original keys as aliases for the rule-based measure used by the web client.
+            **b["rule_missing"].summary("missing_field"),
+            **b["rule_missing"].summary("rule_missing_field"),
+            **b["model_missing"].summary("model_missing_field"),
         })
 
+    memory_pairs = sum(s["memory_impacted"] is not None for s in scenarios_meta)
     return {
-        "protocol_version": "mdt-library-eval-v2",
-        "execution_mode": "mock",
+        "protocol_version": "mdt-library-eval-v3",
+        "execution_mode": mode,
+        "execution_source": source,
+        "matrix_protocol_versions": sorted(matrix_versions),
         "trigger_scope": trigger_scope,
         "family_count": len(families_seen),
         "scenario_count": len(scenarios_meta),
         "annotated_scenario_count": annotated_scenarios,
-        "memory_impact_scenarios": memory_impact_count,
+        "memory_impact_scenarios": memory_impact_count if memory_pairs or not scenarios_meta else None,
+        "memory_comparable_scenarios": memory_pairs,
         "methods": method_summary,
         "scenarios": scenarios_meta,
         "paired_statistics": _build_paired_statistics(paired_records),
         "error_analysis": error_rows,
         "error_analysis_csv": _build_error_analysis_csv(error_rows),
-        "latex_table": _build_latex_table(method_summary, annotated_scenarios),
+        "latex_table": _build_latex_table(method_summary, annotated_scenarios, source),
         "scores_csv": _build_scores_csv(scenario_rows),
     }

@@ -37,6 +37,7 @@ export function AgentHubPage() {
         <p>实时监视多专科序贯审阅进度、跨科分歧定向协商、证据链溯源与安全门控状态</p>
       </div>
       <div className="button-group">
+        <Link className="button secondary" to="/research/orchestration"><Icon name="route" size={15} />自定义编排工作站</Link>
         <Link className="button secondary" to="/settings/models"><Icon name="settings" size={15} />专科模型设置</Link>
         <Link className="button primary" to="/">选择病例发起运行 <Icon name="arrow" size={15} /></Link>
       </div>

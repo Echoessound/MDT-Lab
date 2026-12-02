@@ -20,11 +20,13 @@ from pydantic import ValidationError
 
 from ..api_schemas import APIError
 from .cohort_tables import NLST, NLST_SHA, read_nlst
+from .msk_chord import MSK_PROVENANCE, read_msk_chord_zip
 from .schemas import ResearchBundle, ResearchCase
 
 MAPPING_VERSION = "dataset-mapping-v1"
 MAPPING_VERSIONS = {"tcga_cbioportal_tsv": "tcga-clinical-mapping-v2"}
 MAX_UPLOAD_BYTES = 20 * 1024 * 1024
+MAX_OFFLINE_COLLECTION_BYTES = 200 * 1024 * 1024
 CATALOG = {
     "synthea_csv": {
         "source": "synthea_csv", "name": "Synthea 合成病程", "format": "CSV ZIP",
@@ -64,6 +66,13 @@ CATALOG["nlst_idc_zip"] = {
     "description": "按参与者编号关联癌症诊断表与三轮筛查日期，仅纳入诊断表覆盖的患者。",
 }
 MAPPING_VERSIONS["nlst_idc_zip"] = NLST["mapping_version"]
+CATALOG["msk_chord_zip"] = {
+    **MSK_PROVENANCE, "source": "msk_chord_zip", "name": "MSK-CHORD 2024 NSCLC 纵向队列", "format": "cBioPortal ZIP",
+    "filename": "msk_chord_2024.zip",
+    "download_url": None,
+    "description": "覆盖初诊、活检/MSK-IMPACT 测序、胸外科手术、系统治疗与影像进展全四科纵向事件流；无时间戳总生存结局隔离至未定位资料。",
+}
+MAPPING_VERSIONS["msk_chord_zip"] = MSK_PROVENANCE["mapping_version"]
 CATALOG["research_json"] = {
     "source": "research_json", "name": "研究病例与相关资料", "format": "JSON",
     "filename": "research_cases.json", "synthetic": None,
@@ -653,7 +662,7 @@ def prepare_import(source: str, raw: bytes, max_cases: int = 10) -> PreparedImpo
 
 def map_catalog_collection(source: str, raw: bytes) -> PreparedImport:
     """Offline loader for checksum-pinned tables; HTTP previews stay capped at 50."""
-    if source not in {"tcia_nsclc_csv", "tcga_cbioportal_tsv", "synthea_csv", "nlst_idc_zip"} or not 0 < len(raw) <= MAX_UPLOAD_BYTES:
+    if source not in {"tcia_nsclc_csv", "tcga_cbioportal_tsv", "synthea_csv", "nlst_idc_zip", "msk_chord_zip"} or not 0 < len(raw) <= MAX_OFFLINE_COLLECTION_BYTES:
         raise ValueError("无效的公开队列来源或文件大小")
     return _map_file(source, raw, 120_000)
 
@@ -669,6 +678,7 @@ def _map_file(source, raw, max_cases):
         "tcga_cbioportal_tsv": _tcga_cbioportal,
         "research_json": _research_json,
         "nlst_idc_zip": read_nlst,
+        "msk_chord_zip": read_msk_chord_zip,
     }[source]
     cases = adapter(raw, digest, max_cases, warnings, rejected, table_counts)
     mapping_version = MAPPING_VERSIONS.get(source, MAPPING_VERSION)

@@ -113,6 +113,10 @@ export const sourceNamesZh: Record<string, string> = {
   synthea: 'Synthea 合成病程数据集',
   tcia_nsclc_radiogenomics: 'TCIA 肺癌影像基因组公开队列',
   tcga_cbioportal_nsclc: 'TCGA / cBioPortal 肺癌公开队列',
+  msk_chord_2024: 'MSK-CHORD 2024 纵向 NSCLC 队列',
+  nlst_idc: 'NLST IDC 肺癌筛查与诊断队列',
+  genie_bpc_nsclc: 'AACR GENIE BPC NSCLC 队列',
+  tcia_acrin_6668: 'ACRIN 6668 NSCLC-FDG-PET 纵向队列',
 };
 
 export function sourceNameLabel(name: string): string {
