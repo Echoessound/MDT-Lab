@@ -47,8 +47,10 @@ STAGE_PREFIX = {
 
 def event(source, table, line, key, kind, title, day, column, anchor, facts=None):
     facts = facts or {}
+    # NLST's published v1 identifiers are referenced by existing cases and audits.
+    event_id = f"{key}_{line}" if source["source_name"] == NLST["source_name"] else f"E{STAGE_PREFIX.get(kind, '90')}_{key}_{line:06d}"
     return {
-        "event_id": f"E{STAGE_PREFIX.get(kind, '90')}_{key}_{line:06d}",
+        "event_id": event_id,
         "occurred_at": (ORIGIN + timedelta(days=day)).isoformat(),
         "event_type": kind, "title": title, "source": source["source_name"],
         "facts": {"offset_days": day, **facts}, "source_fields": {"offset_days": column, **{k: k for k in facts}},
@@ -173,12 +175,10 @@ def read_genie(directory: Path):
     timelines, unplaced_rows, index = defaultdict(list), defaultdict(list), {}
     for line, row in tables[GENIE_INDEX]:
         raw_first_days = row["first_index_ca_days"].strip()
-        if raw_first_days in ("", "NA"):
-            continue
-        try:
-            if day_value(raw_first_days) != 0:
-                continue
-        except ValueError:
+        # The official v2 dictionary leaves this field blank for the first index
+        # cancer. Some exports encode day zero explicitly for a single primary.
+        # A zero interval alone could describe a different same-day tumour.
+        if raw_first_days and not (raw_first_days in ("0", "0.0") and row["ca_seq"] in ("0", "0.0")):
             continue
         pid = row["record_id"]
         if pid in index or pid not in patients:

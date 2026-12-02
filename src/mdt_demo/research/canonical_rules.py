@@ -156,9 +156,9 @@ def derive_cutoff_readiness(frozen: ResearchCase) -> list[dict]:
             break
 
     # 3. molecular_complete
-    for field in ("gene_panel", "sample_id", "egfr_status", "kras_status", "alk_status"):
+    for field in ("egfr_status", "kras_status", "alk_status"):
         val = latest.get(field)
-        if val is None or (isinstance(val, str) and not val.strip()):
+        if val is None or (isinstance(val, str) and val.strip().casefold() in {"", "unknown", "na", "n/a", "not tested", "not collected"}):
             continue
         src = _valid_active_source(frozen, current, superseded, field)
         if src is not None and src.event_type == "molecular_test":
@@ -167,7 +167,7 @@ def derive_cutoff_readiness(frozen: ResearchCase) -> list[dict]:
                 "dated_molecular_panel_v1",
                 src,
                 field,
-                f"{src.occurred_at} 分子检测事件载有可追溯检测标识/位点结果（{src.event_id}:{field}）。",
+                f"{src.occurred_at} 分子检测事件载有可追溯位点结果（{src.event_id}:{field}）。",
             )
             break
 

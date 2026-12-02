@@ -42,10 +42,18 @@ class DatasetMetadata(MetadataModel):
     citation: Prose
     description: Prose
     tags: list[Label] = Field(default_factory=list, max_length=30)
+    size_bytes: int | None = Field(default=None, ge=0, le=2**63 - 1)
     files: list[DatasetFile] = Field(default_factory=list, max_length=32)
 
     @model_validator(mode="after")
     def consistent_release(self):
+        if self.dataset_id in ("schema", "stats", "bulk"):
+            raise ValueError("该数据集 ID 为接口保留路径")
+        if self.files:
+            size = sum(f.byte_size for f in self.files)
+            if size > 2**63 - 1 or self.size_bytes not in (None, size):
+                raise ValueError("数据集大小须等于登记文件的字节数之和且可存储为 64 位整数")
+            self.size_bytes = size
         if self.source_nature in ("public_research", "controlled_research") and not self.source_url:
             raise ValueError("公开或受控科研来源须填写来源页面")
         if self.dataset_type == "synthetic_ehr" and self.source_nature != "synthetic":
@@ -81,11 +89,12 @@ class DatasetFilters(BaseModel):
     modality: Modality | None = None
     format: FileFormat | None = None
     lifecycle: Lifecycle | None = None
-    q: Annotated[str, StringConstraints(strip_whitespace=True, max_length=120)] = ""
+    q: Annotated[str, StringConstraints(strip_whitespace=True, max_length=120, pattern=r"^[^\x00-\x1f\x7f]*$")] = ""
 
     def dimensions(self) -> dict:
-        return {{"modality": "modalities", "format": "formats"}.get(k, k): v
-                for k, v in self.model_dump(exclude={"q"}, exclude_none=True).items()}
+        fields = {"dataset_type": self.dataset_type, "source_nature": self.source_nature,
+                  "modalities": self.modality, "formats": self.format, "lifecycle": self.lifecycle}
+        return {k: v for k, v in fields.items() if v is not None}
 
 
 class DatasetPage(DatasetFilters):
@@ -93,6 +102,3 @@ class DatasetPage(DatasetFilters):
     offset: int = Field(0, ge=0, le=1_000_000)
     sort: Literal["dataset_id", "name", "updated_at"] = "dataset_id"
     order: Literal["asc", "desc"] = "asc"
-
-    def dimensions(self) -> dict:
-        return {k: v for k, v in super().dimensions().items() if k in DIMENSIONS}

@@ -30,9 +30,9 @@ MSK_PROVENANCE = {
     "source_name": "msk_chord_2024",
     "source_url": "https://www.cbioportal.org/study/summary?id=msk_chord_2024",
     "dataset_version": "MSK-CHORD-2024-v1",
-    "license": "CC BY 4.0 / cBioPortal Open Access",
+    "license": "CC BY-NC-ND 4.0 (https://creativecommons.org/licenses/by-nc-nd/4.0/)",
     "synthetic": False,
-    "mapping_version": "msk-chord-longitudinal-v1",
+    "mapping_version": "msk-chord-longitudinal-v2",
     "citation": "Jee et al. Automated real-world data integration improves cancer outcome prediction. Nature 2024.",
 }
 
@@ -77,9 +77,9 @@ def build_msk_chord_sample_zip() -> bytes:
     buf = io.BytesIO()
     patient_tsv = "\n".join([
         "#Patient Identifier\tGender\tCurrent Age\tOverall Survival (Months)\tOverall Survival Status\tHighest Stage",
-        "PATIENT_ID\tGENDER\tCURRENT_AGE_DEID\tOS_MONTHS\tOS_STATUS\tSTAGE_HIGHEST_RECORDED",
-        "P-MSK-DEMO-001\tFemale\t63\t18.4\t0:LIVING\tStage IIIA",
-        "P-MSK-DEMO-002\tMale\t71\t11.2\t1:DECEASED\tStage IV",
+        "PATIENT_ID\tGENDER\tCURRENT_AGE_DEID\tOS_MONTHS\tOS_STATUS\tSTAGE_HIGHEST_RECORDED\tMDT_TEMPLATE_SYNTHETIC",
+        "P-MSK-DEMO-001\tFemale\t63\t18.4\t0:LIVING\tStage IIIA\ttrue",
+        "P-MSK-DEMO-002\tMale\t71\t11.2\t1:DECEASED\tStage IV\ttrue",
     ]) + "\n"
     sample_tsv = "\n".join([
         "PATIENT_ID\tSAMPLE_ID\tCANCER_TYPE\tCANCER_TYPE_DETAILED",
@@ -158,8 +158,8 @@ def read_msk_chord_zip(
                 if expanded > 240 * 1024 * 1024 or info.file_size > 120 * 1024 * 1024:
                     raise ValueError(f"{p.name} 解压体积超限")
                 raw_tables[p.name] = zf.read(info)
-        if "data_clinical_patient.txt" not in raw_tables:
-            raise ValueError("压缩包必须包含 data_clinical_patient.txt")
+        if not {"data_clinical_patient.txt", "data_clinical_sample.txt"} <= raw_tables.keys():
+            raise ValueError("需要患者表和样本表以确认 NSCLC 子队列")
         patients = _read_cbio_tsv(raw_tables["data_clinical_patient.txt"], {"PATIENT_ID", "GENDER", "CURRENT_AGE_DEID"})
     except (BadZipFile, UnicodeError, ValueError, RuntimeError, OSError) as exc:
         raise APIError(422, "INVALID_DATASET_ZIP", f"MSK-CHORD 数据包校验失败：{exc}") from None
@@ -204,7 +204,7 @@ def read_msk_chord_zip(
             "original_timestamp": f"day {day:+d}",
             "source_record_locator": f"msk_chord_2024.zip!{table}:line={line}",
             "source_fields": {"offset_days": "START_DATE", **source_cols},
-            "time_note": "以初诊日为相对第 0 天，2000-01-01 为去标识研究回放基准日。",
+            "time_note": "按源表 START_DATE 记录相对天数，2000-01-01 为研究回放基准日。",
         })
 
     if "data_timeline_diagnosis.txt" in raw_tables:
@@ -212,11 +212,11 @@ def read_msk_chord_zip(
         table_counts["data_timeline_diagnosis.txt"] = len(rows)
         for line, r in rows:
             pid = r["PATIENT_ID"]
-            if (nsclc_pids and pid not in nsclc_pids) or r["START_DATE"].lower() in MSK_MISSING:
+            if pid not in nsclc_pids or r["START_DATE"].lower() in MSK_MISSING:
                 continue
-            hist = r.get("DX_DESCRIPTION") or r.get("SUBTYPE") or "NSCLC"
-            facts = {"histology": hist}
-            cols = {"histology": "DX_DESCRIPTION" if r.get("DX_DESCRIPTION") else "SUBTYPE"}
+            facts, cols = {}, {}
+            if r.get("DX_DESCRIPTION", "").casefold() not in MSK_MISSING:
+                facts["histology"], cols["histology"] = r["DX_DESCRIPTION"], "DX_DESCRIPTION"
             if r.get("STAGE_CDM_DERIVED") and r["STAGE_CDM_DERIVED"].lower() not in MSK_MISSING:
                 facts["stage_dx"] = r["STAGE_CDM_DERIVED"]
                 cols["stage_dx"] = "STAGE_CDM_DERIVED"
@@ -227,18 +227,19 @@ def read_msk_chord_zip(
         table_counts["data_timeline_specimen.txt"] = len(rows)
         for line, r in rows:
             pid = r["PATIENT_ID"]
-            if (nsclc_pids and pid not in nsclc_pids) or r["START_DATE"].lower() in MSK_MISSING:
+            if pid not in nsclc_pids or r["START_DATE"].lower() in MSK_MISSING:
                 continue
-            sample_id = r.get("SAMPLE_ID") or f"SPEC_{line}"
+            facts, cols = {}, {}
+            if r.get("SAMPLE_ID", "").casefold() not in MSK_MISSING:
+                facts["sample_id"], cols["sample_id"] = r["SAMPLE_ID"], "SAMPLE_ID"
             add_timeline_event(
                 pid,
                 "data_timeline_specimen.txt",
                 line,
                 "molecular_test",
-                "组织标本采样与 MSK-IMPACT 测序归档",
+                "组织标本采样登记",
                 r["START_DATE"],
-                {"sample_id": sample_id, "gene_panel": r.get("CVR_TUMOR_TYPE") or "MSK-IMPACT"},
-                {"sample_id": "SAMPLE_ID", "gene_panel": "CVR_TUMOR_TYPE"},
+                facts, cols,
             )
 
     if "data_timeline_surgery.txt" in raw_tables:
@@ -246,18 +247,18 @@ def read_msk_chord_zip(
         table_counts["data_timeline_surgery.txt"] = len(rows)
         for line, r in rows:
             pid = r["PATIENT_ID"]
-            if (nsclc_pids and pid not in nsclc_pids) or r["START_DATE"].lower() in MSK_MISSING:
+            if pid not in nsclc_pids or r["START_DATE"].lower() in MSK_MISSING:
                 continue
-            proc_type = r.get("SUBTYPE") or r.get("EVENT_TYPE") or "Thoracic Procedure"
+            proc_type = r.get("SUBTYPE", "")
             add_timeline_event(
                 pid,
                 "data_timeline_surgery.txt",
                 line,
                 "procedure",
-                f"胸外科手术/操作（{proc_type}）",
+                "手术或操作登记",
                 r["START_DATE"],
-                {"procedure_type": proc_type},
-                {"procedure_type": "SUBTYPE"},
+                {"procedure_type": proc_type} if proc_type.casefold() not in MSK_MISSING else {},
+                {"procedure_type": "SUBTYPE"} if proc_type.casefold() not in MSK_MISSING else {},
             )
 
     if "data_timeline_treatment.txt" in raw_tables:
@@ -265,18 +266,18 @@ def read_msk_chord_zip(
         table_counts["data_timeline_treatment.txt"] = len(rows)
         for line, r in rows:
             pid = r["PATIENT_ID"]
-            if (nsclc_pids and pid not in nsclc_pids) or r["START_DATE"].lower() in MSK_MISSING:
+            if pid not in nsclc_pids or r["START_DATE"].lower() in MSK_MISSING:
                 continue
-            agent = r.get("AGENT") or r.get("SUBTYPE") or "Systemic Therapy"
+            agent = r.get("AGENT", "")
             add_timeline_event(
                 pid,
                 "data_timeline_treatment.txt",
                 line,
                 "treatment",
-                f"抗肿瘤治疗开始（{agent}）",
+                "治疗开始",
                 r["START_DATE"],
-                {"agent_name": agent},
-                {"agent_name": "AGENT"},
+                {"agent_name": agent} if agent.casefold() not in MSK_MISSING else {},
+                {"agent_name": "AGENT"} if agent.casefold() not in MSK_MISSING else {},
             )
 
     if "data_timeline_progression.txt" in raw_tables:
@@ -284,21 +285,22 @@ def read_msk_chord_zip(
         table_counts["data_timeline_progression.txt"] = len(rows)
         for line, r in rows:
             pid = r["PATIENT_ID"]
-            if (nsclc_pids and pid not in nsclc_pids) or r["START_DATE"].lower() in MSK_MISSING:
+            if pid not in nsclc_pids or r["START_DATE"].lower() in MSK_MISSING:
                 continue
-            prog_flag = r.get("PROGRESSION") or "Unknown"
-            is_prog = prog_flag.strip().casefold() in {"yes", "y", "true", "1", "progression"}
-            modality = r.get("PROCEDURE_TYPE") or "CT/PET"
-            add_timeline_event(
-                pid,
-                "data_timeline_progression.txt",
-                line,
-                "imaging",
-                f"{modality} 影像疗效与进展判读",
-                r["START_DATE"],
-                {"modality": modality, "radiology_impression": prog_flag, "image_quality": "充分"},
-                {"modality": "PROCEDURE_TYPE", "radiology_impression": "PROGRESSION"},
-            )
+            flag = r.get("PROGRESSION", "").casefold()
+            positive = {"yes", "y", "true", "1", "progression"}
+            negative = {"no", "n", "false", "0"}
+            known = flag in positive | negative
+            facts, cols = {}, {}
+            if r.get("PROCEDURE_TYPE", "").casefold() not in MSK_MISSING:
+                facts["modality"], cols["modality"] = r["PROCEDURE_TYPE"], "PROCEDURE_TYPE"
+            if known:
+                facts["radiology_impression"], cols["radiology_impression"] = r["PROGRESSION"], "PROGRESSION"
+            add_timeline_event(pid, "data_timeline_progression.txt", line, "imaging",
+                               "影像评估登记", r["START_DATE"], facts, cols)
+            if not known:
+                continue
+            is_prog = flag in positive
             add_timeline_event(
                 pid,
                 "data_timeline_progression.txt",
@@ -306,7 +308,7 @@ def read_msk_chord_zip(
                 "progression" if is_prog else "follow_up",
                 "影像证实疾病进展" if is_prog else "纵向随访评估（未见进展）",
                 r["START_DATE"],
-                {"progression_status": "progression" if is_prog else "stable_or_response"},
+                {"progression_status": "progression" if is_prog else "no_progression_recorded"},
                 {"progression_status": "PROGRESSION"},
             )
 
@@ -321,7 +323,7 @@ def read_msk_chord_zip(
             warnings["已忽略重复 PATIENT_ID 行。"] += 1
             continue
         seen_pids.add(pid)
-        if nsclc_pids and pid not in nsclc_pids:
+        if pid not in nsclc_pids:
             continue
         case_id = f"MSK-CHORD-{pid}"
         try:
@@ -349,19 +351,27 @@ def read_msk_chord_zip(
                     "source_fields": {k: k.upper() for k in retro_facts},
                 })
 
+            synthetic = prow.get("MDT_TEMPLATE_SYNTHETIC") == "true"
+            case_source = provenance
+            if synthetic:
+                case_source = {**provenance, "source_name": "mdt_msk_chord_template", "synthetic": True,
+                               "dataset_version": "MDT format example v1", "source_url": None,
+                               "license": "项目自建合成示例", "citation": "MDT Lab MSK-CHORD 格式示例"}
+                for entry in [*timeline, *unplaced]:
+                    entry["source"] = case_source["source_name"]
             cases.append(ResearchCase.model_validate({
                 "case_id": case_id,
                 "title": f"{age}岁{'男性' if sex == 'male' else '女性' if sex == 'female' else '患者'} · MSK-CHORD 纵向 NSCLC 队列",
                 "disease": "非小细胞肺癌（MSK-CHORD 公开纵向队列）",
-                "case_kind": "public_research",
+                "case_kind": "synthetic" if synthetic else "public_research",
                 "version": 1,
                 "patient": {"age": age, "sex": sex},
                 "current_question": "截至当前纵向病程截点，四专科所需诊断、病理/分子、影像与治疗记录是否齐备且一致？",
                 "timeline": timeline,
-                "provenance": [provenance],
+                "provenance": [case_source],
                 "unplaced_records": unplaced,
                 "data_notes": [
-                    "来源为 MSK-CHORD (Nature 2024) 去标识公开纵向表；全部事件按相对初诊天数对齐。",
+                    "按源表 START_DATE 的相对天数回放，2000-01-01 是显示基准。",
                     "回顾性总生存结局与最高分期严格隔离在 unplaced_records，运行冻结自动清空以防未来泄漏。",
                 ],
             }).model_dump(mode="json"))

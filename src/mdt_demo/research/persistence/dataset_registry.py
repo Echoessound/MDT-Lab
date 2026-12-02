@@ -28,7 +28,8 @@ def storage_record(metadata, revision, created_at, updated_at):
 
 
 def public_record(record):
-    return {**record["metadata"], **{k: record[k] for k in ("revision", "created_at", "updated_at")}}
+    metadata = DatasetMetadata.model_validate(record["metadata"]).model_dump(mode="json")
+    return {**metadata, **{k: record[k] for k in ("revision", "created_at", "updated_at")}}
 
 
 def required(record):
@@ -56,7 +57,7 @@ class DatasetRegistry:
                 if record is None:
                     self._save(storage_record(metadata, 1, now, now), tx, create=True)
                     inserted.append(item.dataset_id)
-                elif record["metadata"] == metadata:
+                elif DatasetMetadata.model_validate(record["metadata"]).model_dump(mode="json") == metadata:
                     existing.append(item.dataset_id)
                 else:
                     raise APIError(409, "DATASET_CONTENT_CONFLICT", "同一数据集 ID 的元数据不同，整批已回滚。")
@@ -81,7 +82,7 @@ class DatasetRegistry:
                 validated = DatasetMetadata.model_validate(merged).model_dump(mode="json")
             except ValidationError as error:
                 raise APIError(422, "INVALID_DATASET_METADATA", error.errors()[0]["msg"]) from None
-            if validated == current["metadata"]:
+            if validated == DatasetMetadata.model_validate(current["metadata"]).model_dump(mode="json"):
                 return public_record(current)
             record = storage_record(validated, revision + 1, current["created_at"], datetime.now(timezone.utc).isoformat())
             self._save(record, tx, create=False)

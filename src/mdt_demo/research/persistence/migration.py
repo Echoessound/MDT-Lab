@@ -15,6 +15,8 @@ import sqlite3
 from urllib.parse import quote
 
 from ...api_schemas import APIError
+from ..dataset_metadata import DatasetMetadata
+from .dataset_registry import search_text
 from .dataset_backends import sqlite_record
 from .mongo import COLLECTIONS, checked, storage_errors
 
@@ -60,11 +62,17 @@ def sqlite_snapshot(path: str | Path) -> dict[str, list[dict]]:
                 records["import_batches"].append({"_id": row["batch_id"], "created_at": row["created_at"],
                                                   "document": json.loads(row["document"])})
             if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='datasets'").fetchone():
-                records["datasets"] = [sqlite_record(row) for row in db.execute("SELECT * FROM datasets")]
+                for row in db.execute("SELECT * FROM datasets"):
+                    record = sqlite_record(row)
+                    metadata = DatasetMetadata.model_validate(record["metadata"])
+                    if (metadata.dataset_id != record["_id"] or type(record["revision"]) is not int
+                            or record["revision"] < 1 or record["search_text"] != search_text(record["metadata"])):
+                        raise ValueError("invalid dataset identity, revision or search index")
+                    records["datasets"].append(record)
             if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='model_settings'").fetchone():
                 for row in db.execute("SELECT * FROM model_settings ORDER BY key"):
                     records["model_settings"].append({"_id": row["key"], "document": json.loads(row["document"])})
-    except (sqlite3.Error, json.JSONDecodeError, TypeError):
+    except (sqlite3.Error, ValueError, KeyError, TypeError):
         raise APIError(422, "MIGRATION_SOURCE_INVALID", "SQLite 源文件结构或记录损坏，未进行迁移。") from None
     for documents in records.values():
         for document in documents:

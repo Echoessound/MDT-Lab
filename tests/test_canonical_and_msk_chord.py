@@ -90,7 +90,10 @@ def test_msk_chord_zip_template_import_and_longitudinal_readiness(client):
     assert commit.status_code == 200
     cid = commit.json()["data"]["imported_case_ids"][0]
     case = ResearchCase.model_validate(client.get(f"/api/v2/cases/{cid}").json()["data"])
-    assert case.case_kind == "public_research"
+    assert case.case_kind == "synthetic"
+    assert all("image_quality" not in e.facts for e in case.timeline)
+    sample = next(e for e in case.timeline if e.event_type == "molecular_test")
+    assert "molecular_complete" not in infer_semantic_completeness(case, sample.event_id)["recommended_facts"]
     assert len(case.unplaced_records) == 1
     assert "os_status" in case.unplaced_records[0].facts
     # Verify all 4 specialist event families exist across MSK-CHORD P-MSK-DEMO-001

@@ -199,21 +199,39 @@ data: {"event_id":"evt_000001","run_id":"run_...","seq":1,...}
 变更契约后重新导出对应 fixture，并运行 Python 测试、前端测试及生产构建。实际验收结果见 [验收记录](验收记录.md)。
 
 
-## 2026-11-12：外部数据导入与 Agent 群增量
+## 外部数据导入与 Agent 群
 
 - `GET /api/v2/datasets`：数据源目录、最大文件体积、最近50个已提交批次。
 - `POST /api/v2/datasets/connect?source=synthea_csv&max_cases=10`：从内置官方地址下载并返回预检；不直接落库。
-- `POST /api/v2/datasets/preview?source=...&max_cases=10`：以 `application/octet-stream` 原始请求体上传 ZIP/CSV/JSON，返回预检。
+- `POST /api/v2/datasets/preview?source=...&max_cases=10`：以 `application/octet-stream` 原始请求体上传 ZIP/CSV/TSV/JSON，返回预检。
 - `POST /api/v2/datasets/import/{preview_id}`：原子写入并返回批次，支持重复提交。
 - `GET /api/v2/datasets/template`：下载研究 JSON 模板，须按来源和许可填写。
 
-`source` 为 `synthea_csv`、`tcia_nsclc_csv` 或 `research_json`，JSON 只支持上传。预检含 `preview_id`、`expires_at`、`batch_id`、`artifact_sha256`、`mapping_version`、病例/事件/未定位资料计数、排除项及告警。预检15分钟过期或服务重启后失效。成功批次另含 `created_at`、`imported_case_ids`、`skipped_case_ids`、`already_imported`。
+`source` 支持 `synthea_csv`、`tcia_nsclc_csv`、`nlst_idc_zip`、`tcga_cbioportal_tsv`、`msk_chord_zip` 和 `research_json`。前三者支持内置地址连接，后三者在网页上使用本地上传。`GET /api/v2/datasets/capabilities` 返回各类资料的处理与时序规则。`GET /api/v2/datasets/schema` 返回研究病例包的 JSON Schema。`template?source=tcga_cbioportal_tsv` 和 `template?source=msk_chord_zip` 分别提供 TSV 与 ZIP 模板。预检含 `preview_id`、`expires_at`、`batch_id`、`artifact_sha256`、`mapping_version`、病例/事件/未定位资料计数、排除项及告警。预检15分钟过期或服务重启后失效。成功批次另含 `created_at`、`imported_case_ids`、`skipped_case_ids`、`already_imported`。
 
 病例 `case_kind` 扩展为 `synthetic | public_research | mixed`，`provenance` 保留文件指纹、映射版本与引用；事件保留 `source_record_locator`、`source_fields`、`original_timestamp`。`unplaced_records` 保存无可验证时间的相关资料，冻结运行时清空，不能进入模型上下文。证据引用携带 `artifact_sha256`、`source_record_locator`、`source_field`，前端不丢弃这些字段。
 
 Agent 群页复用真实 `/cases`、`/runs`、`/audit` 和 `/events`，展示特定运行的版本、截止事件、参与角色、意见、审计与报告链接，不生成前端伪状态。
 
 常见错误：`DATASET_SIZE_LIMIT` (413)，格式/契约错误 (422)，`IMPORT_PREVIEW_EXPIRED` / `IMPORT_CASE_CONFLICT` (409)，官方下载失败或不允许的跳转 (502)。失败批次不会部分写入。
+
+## 数据集登记
+
+以下路径以 `/api/v2/datasets/records` 为前缀。列表、统计、登记结果及详情均在响应的 `data` 字段中。Schema 直接返回 JSON Schema。
+
+| 方法与相对路径 | 请求和结果 |
+| --- | --- |
+| `GET /schema` | 获取严格 Pydantic v2 元数据契约，含类型、来源、模态、文件格式、生命周期及文件大小约束。 |
+| `POST` 根路径 | 请求体为一个数据集版本。首次写入返回 201，相同内容重放返回 200；响应列出 `inserted`、`existing` ID。 |
+| `POST /bulk` | 提交 `{"datasets": [...]}`，每批 1–50 条。同 ID 异内容返回 409，整批回滚。 |
+| `GET` 根路径 | 按 `dataset_type`、`source_nature`、`modality`、`format`、`lifecycle` 组合筛选。`q` 在 ID、名称、发行版本、描述与标签按字面子串搜索，忽略大小写，最多 120 字符。`offset` 从 0 开始，`limit` 默认为 25、上限 100。`sort` 可选 `dataset_id/name/updated_at`，`order` 为 `asc/desc`，同值按 ID 排序。返回 `items/total/offset/limit`。 |
+| `GET /stats` | 接受相同筛选，返回命中记录数和五维分类计数。多值字段每个取值各计一次。 |
+| `GET /{dataset_id}` | 查询该版本元数据、`revision`、创建与更新时间。缺失返回 404。 |
+| `PATCH /{dataset_id}?expected_revision=1` | 提交变更字段，服务端合并后重新校验；内容有变更才递增修订号。版本过期返回 409，校验失败返回 422。 |
+| `DELETE /{dataset_id}?expected_revision=1` | 成功返回 204。删除范围为该条登记元数据；病例、既有报告及导入流水各自独立保存。 |
+| `GET /{dataset_id}/batches` | 返回关联批次摘要，支持 `offset/limit`。包括按已登记文件指纹找到的历史导入。 |
+
+示例查询为 `GET /api/v2/datasets/records?source_nature=public_research&format=csv&limit=5`。开箱可运行的录入脚本、各文件字节数、来源与许可见[公开队列](../data/public_cohorts/README.md)。病例目录可用 `GET /api/v2/cases?view=index` 获取各病例最新版本的轻量索引，选中病例后再请求详情。
 
 ## 冻结盲标与配对评测
 

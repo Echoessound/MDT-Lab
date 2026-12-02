@@ -105,14 +105,18 @@ def main():
     parser.add_argument("--commit", action="store_true", help="写入当前配置的研究库，默认仅预检")
     parser.add_argument("--cache", type=Path, default=ROOT / "data/raw/external")
     parser.add_argument("--genie-dir", type=Path, help="通过 Synapse 获准下载的 NSCLC v2.0 临床 CSV 目录")
-    parser.add_argument("--sources", nargs="+", choices=SOURCES, default=None)
+    parser.add_argument("--sources", nargs="+", choices=[*SOURCES, "genie_bpc"],
+                        help="默认加载全部固定公开文件。仅导入 GENIE 时选 genie_bpc 并指定 --genie-dir。")
+    parser.add_argument("--output-dir", type=Path, default=ROOT / "outputs", help="SQLite 数据库所在目录")
     parser.add_argument("--report", type=Path, help="本次纳排记录和各来源计数的 JSON 文件")
     args = parser.parse_args()
+    if args.sources and "genie_bpc" in args.sources and not args.genie_dir:
+        parser.error("genie_bpc 需要 --genie-dir 指向已获准的临床 CSV 文件夹")
     load_dotenv(ROOT / ".env", override=False)
-    store = create_repository(StorageConfig.from_env(), ROOT / "outputs") if args.commit else None
+    store = create_repository(StorageConfig.from_env(), args.output_dir) if args.commit else None
     report = {}
     try:
-        names = list(dict.fromkeys(args.sources or SOURCES))
+        names = [key for key in dict.fromkeys(args.sources or SOURCES) if key in SOURCES]
         selected = {SOURCES[name][0].dataset_id for name in names}
         if args.genie_dir or args.sources is None:
             selected.add(GENIE_ID)
@@ -123,7 +127,7 @@ def main():
             dataset, entry = SOURCES[name]
             raw = cached_source(args.cache, entry)
             cases, excluded, tables, warnings, mapping = load_release(name, raw)
-            info = {"dataset_id": dataset.dataset_id, "source": name, "source_name": cases[0]["provenance"][0]["source_name"],
+            info = {"dataset_id": dataset.dataset_id, "source": name, "source_name": dataset.name,
                     "artifact_name": entry.filename, "artifact_sha256": entry.sha256, "source_url": str(entry.download_url),
                     "byte_count": len(raw), "mapping_version": mapping, "warnings": warnings}
             report[name] = write_collection(name, cases, info, excluded, tables, store)

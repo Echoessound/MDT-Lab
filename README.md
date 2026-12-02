@@ -1,12 +1,12 @@
 # MDT Lab V0.3
 
-> **分支与工作树状态（2026-11-28）**：`main` 保持在 `d3068ea`（ACRIN 6668 先导队列冻结与作用域评审基线）；本工作树 `mdt-gemini` 位于特性分支 `gemini修改`（自 `9a3545b` 推进 PR3：冲突检测与共识指标同源当前有效事实选择、零可比项返回不适用及状态文档对齐，此前已合入已知 Token 小计统计），PR1/PR2 由并行分支推进，尚未合入 `main`。
+> 本项目的统一开发分支为 `feat/unified-dev`。
 
 毕业设计《面向重大疾病全病程的 MDT 医疗多智能体序贯协同决策框架设计与实现》的本地科研系统原型。当前按《最终方案》推进可运行系统，论文安排在模型、数据与实验完成之后。
 
 已经形成浏览器内的完整链路：**版本化合成病例 → 触发病程事件 → 调度相关专科 → 独立审阅与最多一轮定向讨论 → 证据与资料完整性检查 → 可追溯报告和审计**。页面展示后端实际执行结果，支持追加病程、历史版本、停止、重跑和刷新恢复。
 
-项目提供 3 个手工编写的肺癌合成场景，可导入 Synthea CSV ZIP、TCIA NSCLC 临床 CSV、TCGA/cBioPortal 临床 TSV 与结构化研究 JSON，并保留来源和映射记录。Mock 以确定性规则模拟资料审阅，流程标签仅供科研核对。
+项目提供 3 个手工编写的肺癌合成场景，可导入 Synthea CSV ZIP、TCIA NSCLC 临床 CSV、TCGA/cBioPortal 临床 TSV、NLST IDC、MSK-CHORD 纵向 ZIP 与结构化研究 JSON，并保留来源和映射记录。Mock 以确定性规则模拟资料审阅，流程标签仅供科研核对。
 
 - [技术方案与开发计划](docs/技术方案与开发计划.md)：当前实现、差距与后续验收标准。
 - [前端架构与 iOS 交互工程规范](docs/前端架构与iOS交互工程规范.md)：融合 `emilkowalski/skills` 的动效曲线、内在 CSS Grid 布局与前端工程门禁规范。
@@ -15,35 +15,26 @@
 
 ## 快速启动
 
-当前默认使用 MongoDB。先启动独立副本集（端口 27018，不改变本机 27017 实例），保持该终端运行：
+使用 Python 3.11+、Node.js 22 或 24。克隆统一开发分支并安装依赖。
 
 ```bash
-.venv/bin/python scripts/start_mongodb.py
-```
-
-也可选择 Docker：`docker compose up -d --wait mongodb`（两种方式选一种）。另一个终端启动网页：
-
-```bash
-cd "/Users/echo/真正的代码库/毕业论文/mdt-demo"
-./start.sh
-```
-
-打开 <http://127.0.0.1:8000>。脚本使用已有依赖重新构建前端，以单 worker 启动服务；不会下载依赖或自动请求外部模型。按 `Ctrl+C` 关闭。端口固定为 8000，启动前需确保没有另一个本项目服务占用端口。
-
-迁移到其他电脑时使用 Python 3.11+ 和兼容 Vite 的 Node.js（建议 22 LTS 或 24 LTS），先安装：
-
-```bash
+git clone --branch feat/unified-dev https://github.com/Echoessound/MDT-Lab.git
+cd MDT-Lab
 python3.11 -m venv .venv
 .venv/bin/python -m pip install -e ".[api,dev]"
-cd frontend
-npm ci
-npm run build
-cd ..
-# 先在另一个终端启动 MongoDB，或执行 docker compose up -d --wait mongodb
+npm --prefix frontend ci
+```
+
+默认数据库为 MongoDB 单节点副本集。可在仓库根目录执行 `docker compose up -d --wait mongodb`，或安装 MongoDB Community 后，在另一个终端运行 `.venv/bin/python scripts/start_mongodb.py`。随后导入数据并启动工作台。
+
+```bash
+.venv/bin/python scripts/load_public_cohorts.py --commit --report outputs/cohorts-import.json
 ./start.sh
 ```
 
-首次安装需要联网，安装后 Mock 演示可完全离线。当前工作区的 `.python/bin/python3.11` 也可用于重建 `.venv`。
+打开 <http://127.0.0.1:8000>。使用 SQLite 时，在同一终端先执行 `export MDT_STORAGE_BACKEND=sqlite`，再运行上面的导入和启动命令。首次安装依赖和下载队列需要联网，之后可用本地缓存及 Mock 模式离线演示。
+
+固定清单含 6 个数据集版本。其中 5 个来源可从官方文件重建 3,086 个病例、57,040 个事件，GENIE 登记了来源、规模与获取条件。每个文件的大小、许可、筛选口径、标准 JSON 及可运行的 API 示例见[公开队列与数据集登记](data/public_cohorts/README.md)。
 
 ## 控制台工作流
 

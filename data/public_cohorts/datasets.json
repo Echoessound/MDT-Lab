@@ -38,7 +38,8 @@
           "sha256": "308918c4b6eb1b619cb82019c792bccbf8539a50d7f1e4b4cd5587dabeff8035",
           "download_url": "https://www.cancerimagingarchive.net/wp-content/uploads/ACRIN-6668HB-NSCLC-FDG-PET-ACRIN-Data-TCIA-Anonymized-File-set-2.zip"
         }
-      ]
+      ],
+      "size_bytes": 537533
     },
     {
       "dataset_id": "nsclc-radiogenomics-v4",
@@ -69,7 +70,8 @@
           "sha256": "0a1f7cdf02cef58450db17f116a3fb0ecfd4d737ca6843bb1939dbe421071476",
           "download_url": "https://www.cancerimagingarchive.net/wp-content/uploads/NSCLCR01Radiogenomic_DATA_LABELS_2018-05-22_1500-shifted.csv"
         }
-      ]
+      ],
+      "size_bytes": 66643
     },
     {
       "dataset_id": "tcga-luad-pancan-2018",
@@ -100,7 +102,8 @@
           "sha256": "2c347251474ec48a365e9b9dcd3b86a7106a6bbf69469ec4b740ba4d92695df7",
           "download_url": "https://media.githubusercontent.com/media/cBioPortal/datahub/a0c5d70179ce66a4a4030c3fa15e3d33982352ea/public/luad_tcga_pan_can_atlas_2018/data_clinical_patient.txt"
         }
-      ]
+      ],
+      "size_bytes": 158342
     },
     {
       "dataset_id": "nlst-idc-20210527",
@@ -133,7 +136,8 @@
           "sha256": "11d3d388315dbfd9757d1cb27f1ba385a537a2b5b9d07452987c780f09f344f1",
           "download_url": "https://www.cancerimagingarchive.net/wp-content/uploads/package-nlst-780.2021-05-28.zip"
         }
-      ]
+      ],
+      "size_bytes": 2288533
     },
     {
       "dataset_id": "synthea-sample-88f05356",
@@ -165,7 +169,8 @@
           "sha256": "2d96d9ea4dc099f433e648d6403a8651b5c5362c8d706ac8aeffb98ed33b5426",
           "download_url": "https://raw.githubusercontent.com/synthetichealth/synthea-sample-data/88f0535658d12b64c49ae52c9831b1104c0f48bd/downloads/latest/synthea_sample_data_csv_latest.zip"
         }
-      ]
+      ],
+      "size_bytes": 8986435
     },
     {
       "dataset_id": "genie-bpc-nsclc-2",
@@ -183,12 +188,13 @@
       "source_url": "https://aacrprojectgenie.org/data/bpc-nsclc-v2-0-public/",
       "license": "AACR Project GENIE data use terms accepted through Synapse",
       "citation": "AACR Project GENIE BPC Core Team. Clin Cancer Res 2023. DOI: 10.1158/1078-0432.CCR-23-0580",
-      "description": "官方队列 1,846 人。提供本地已获准 CSV 的映射入口。原始文件大小以实际下载为准。",
+      "description": "官方队列 1,846 人。大小来自 Synapse 临床目录 syn30358089 的 8 个 CSV 汇总。导入器读取本地已获准的索引肿瘤相关表。",
       "tags": [
         "NSCLC",
         "Synapse"
       ],
-      "files": []
+      "files": [],
+      "size_bytes": 27046983
     }
   ]
 }
