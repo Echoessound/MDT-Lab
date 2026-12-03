@@ -78,8 +78,16 @@ DatasetPatch = create_model(
 )
 
 
-class DatasetBatch(MetadataModel):
-    datasets: list[DatasetMetadata] = Field(min_length=1, max_length=50)
+MAX_DATASET_BATCH = 50
+
+
+class DatasetManifest(MetadataModel):
+    """Portable release metadata, including an empty registry."""
+    datasets: list[DatasetMetadata]
+
+
+class DatasetBatch(DatasetManifest):
+    datasets: list[DatasetMetadata] = Field(min_length=1, max_length=MAX_DATASET_BATCH)
 
 
 class DatasetFilters(BaseModel):

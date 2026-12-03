@@ -5,7 +5,7 @@ from typing import Protocol
 from pydantic import ValidationError
 
 from ...api_schemas import APIError
-from ..dataset_metadata import DatasetFilters, DatasetMetadata, DatasetPage, DatasetPatch
+from ..dataset_metadata import MAX_DATASET_BATCH, DatasetFilters, DatasetMetadata, DatasetPage, DatasetPatch
 
 
 class DatasetRepository(Protocol):
@@ -14,6 +14,7 @@ class DatasetRepository(Protocol):
     def update(self, dataset_id: str, revision: int, patch: DatasetPatch) -> dict: ...
     def delete(self, dataset_id: str, revision: int) -> None: ...
     def page(self, query: DatasetPage) -> dict: ...
+    def export_metadata(self) -> list[dict]: ...
     def stats(self, query: DatasetFilters) -> dict: ...
     def batches(self, dataset_id: str, offset: int, limit: int) -> list[dict]: ...
 
@@ -45,7 +46,7 @@ class DatasetRegistry:
     """Adapters supply snapshot transactions and record primitives for their database."""
 
     def register(self, items: list[DatasetMetadata]) -> dict:
-        if not 1 <= len(items) <= 50:
+        if not 1 <= len(items) <= MAX_DATASET_BATCH:
             raise APIError(422, "DATASET_BATCH_SIZE", "每批须包含 1–50 个数据集。")
 
         def write(tx):

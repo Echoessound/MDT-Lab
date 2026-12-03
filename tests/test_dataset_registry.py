@@ -10,9 +10,10 @@ from pydantic import ValidationError
 
 from mdt_demo.api import create_app
 from mdt_demo.api_schemas import APIError
-from mdt_demo.research.dataset_metadata import DatasetBatch, DatasetFilters, DatasetMetadata, DatasetPage, DatasetPatch
+from mdt_demo.research.dataset_metadata import DatasetBatch, DatasetFilters, DatasetManifest, DatasetMetadata, DatasetPage, DatasetPatch
 from mdt_demo.research.persistence.migration import migrate_sqlite, sqlite_snapshot
 from mdt_demo.research.store import ResearchStore
+from scripts.register_datasets import register_manifest
 from test_mongo_store import mongo  # shared real replica-set fixture
 
 EXAMPLES = Path(__file__).resolve().parents[1] / "data/public_cohorts/datasets.json"
@@ -155,6 +156,39 @@ def test_registry_migration_and_legacy_snapshot(tmp_path, mongo):
     with sqlite3.connect(path) as db:
         db.execute("DROP TABLE datasets")
     assert sqlite_snapshot(path)["datasets"] == []
+
+
+def test_export_contains_every_release_in_id_order_without_storage_fields(store):
+    original = releases()[0]
+    items = [original.model_copy(update={"dataset_id": f"study-{i:03d}"}) for i in range(103)]
+    assert store.datasets.export_metadata() == []
+    for start in range(0, len(items), 50):
+        store.datasets.register(list(reversed(items[start:start + 50])))
+    store.datasets.update("study-000", 1, DatasetPatch(name="updated"))
+    assert store.datasets.export_metadata() == [
+        {**items[0].model_dump(mode="json"), "name": "updated"},
+        *(item.model_dump(mode="json") for item in items[1:]),
+    ]
+
+
+def test_download_and_register_manifest_roundtrip(tmp_path):
+    with TestClient(create_app(tmp_path / "source")) as source:
+        response = source.get(RECORDS + "/export.json")
+        assert response.json() == {"datasets": []}
+        assert response.headers["content-disposition"] == 'attachment; filename="datasets.json"'
+        register_manifest(source, DatasetManifest.model_validate_json(response.content))
+        item = releases()[0]
+        manifest = DatasetManifest(datasets=[item.model_copy(update={"dataset_id": f"id-{i:02d}"}) for i in range(55)])
+        register_manifest(source, manifest)
+        assert source.patch(RECORDS + "/id-00?expected_revision=1", json={"lifecycle": "archived"}).status_code == 200
+        exported = source.get(RECORDS + "/export.json").content
+        saved = DatasetManifest.model_validate_json(exported)
+        assert len(saved.datasets) == 55 and saved.datasets[0].lifecycle == "archived"
+    with TestClient(create_app(tmp_path / "destination")) as destination:
+        register_manifest(destination, saved)
+        register_manifest(destination, saved)
+        assert destination.get(RECORDS + "/export.json").content == exported
+        assert destination.get(RECORDS + "/id-00").json()["data"]["revision"] == 1
 
 
 def test_migration_refuses_inconsistent_dataset_keys(tmp_path):

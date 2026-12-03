@@ -25,6 +25,7 @@ from .research.orchestration_api import router as orchestration_router
 from .research.agent_settings import SettingsService
 from .research.secret_vault import SecretVault
 from .research.persistence.config import StorageConfig, create_repository
+from .research.persistence.local_mongodb import ensure_local_mongodb
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 ALLOWED_ORIGINS = {
@@ -44,6 +45,7 @@ def create_app(output_dir: Path | None = None, *, event_delay: float | None = No
             load_dotenv(PROJECT_ROOT / ".env", override=False)
         delay = float(os.getenv("MDT_DEMO_EVENT_DELAY", "0.22")) if event_delay is None else event_delay
         config = storage_config or (StorageConfig(backend="sqlite") if output_dir is not None else StorageConfig.from_env())
+        await asyncio.to_thread(ensure_local_mongodb, config, directory, PROJECT_ROOT)
         repository = create_repository(config, directory)
         try:
             settings = SettingsService(repository=repository, vault=SecretVault(directory / ".model-settings.key"))

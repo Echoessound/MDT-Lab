@@ -106,7 +106,7 @@ PUT 请求字段为 `provider`、`base_url`、`model`、`api_key`、`timeout_sec
 
 运行与报告新增 `model_configuration` 数组：`agent_id, configuration_source, provider, base_url, model, timeout_seconds, temperature, max_output_tokens`；Mock 为 `[]`，旧记录可能无此字段。密钥不进入此数组。
 
-`GET /storage` 返回 `{backend:"mongodb",database:"mdt_lab",connected:true,status:"connected",transactions:true,schema_version:1}`。数据库连接故障返回 503；副本集未启用在启动时返回 `MONGODB_TRANSACTIONS_REQUIRED`；无静默降级。
+`GET /storage` 返回 `{backend:"mongodb",database:"mdt_lab",connected:true,status:"connected",transactions:true,schema_version:1}`。默认本机启动流程等待 `mdt-rs` 出现可写主节点。若端口已有其他类型的 MongoDB 实例，启动会报告原因并终止。外部连接由仓储校验事务能力，缺少副本集或 mongos 时报告 `MONGODB_TRANSACTIONS_REQUIRED`。服务运行中数据库连接故障返回 503。
 
 ## 数据和输出契约
 
@@ -223,6 +223,7 @@ Agent 群页复用真实 `/cases`、`/runs`、`/audit` 和 `/events`，展示特
 | --- | --- |
 | `GET /schema` | 获取严格 Pydantic v2 元数据契约，含类型、来源、模态、文件格式、生命周期及文件大小约束。 |
 | `POST` 根路径 | 请求体为一个数据集版本。首次写入返回 201，相同内容重放返回 200；响应列出 `inserted`、`existing` ID。 |
+| `GET /export.json` | 下载按数据集 ID 排序的完整登记清单 `{"datasets":[...]}`，空库返回空数组。包含来源、分类和文件指纹。可用 `scripts/register_datasets.py --file datasets.json` 回录。 |
 | `POST /bulk` | 提交 `{"datasets": [...]}`，每批 1–50 条。同 ID 异内容返回 409，整批回滚。 |
 | `GET` 根路径 | 按 `dataset_type`、`source_nature`、`modality`、`format`、`lifecycle` 组合筛选。`q` 在 ID、名称、发行版本、描述与标签按字面子串搜索，忽略大小写，最多 120 字符。`offset` 从 0 开始，`limit` 默认为 25、上限 100。`sort` 可选 `dataset_id/name/updated_at`，`order` 为 `asc/desc`，同值按 ID 排序。返回 `items/total/offset/limit`。 |
 | `GET /stats` | 接受相同筛选，返回命中记录数和五维分类计数。多值字段每个取值各计一次。 |

@@ -25,14 +25,21 @@ python3.11 -m venv .venv
 npm --prefix frontend ci
 ```
 
-默认数据库为 MongoDB 单节点副本集。可在仓库根目录执行 `docker compose up -d --wait mongodb`，或安装 MongoDB Community 后，在另一个终端运行 `.venv/bin/python scripts/start_mongodb.py`。随后导入数据并启动工作台。
+安装 MongoDB Community（`mongod` 在 PATH 中），或启动带 Compose v2 的 Docker 引擎。然后从仓库根目录运行：
 
 ```bash
-.venv/bin/python scripts/load_public_cohorts.py --commit --report outputs/cohorts-import.json
 ./start.sh
 ```
 
-打开 <http://127.0.0.1:8000>。使用 SQLite 时，在同一终端先执行 `export MDT_STORAGE_BACKEND=sqlite`，再运行上面的导入和启动命令。首次安装依赖和下载队列需要联网，之后可用本地缓存及 Mock 模式离线演示。
+打开 <http://127.0.0.1:8000>。FastAPI 启动时会复用或启动本机 MongoDB，等待 `mdt-rs` 当选可写主节点、完成索引和初始化事务后才接受请求。直接使用 Uvicorn 启动后端也经过同一步骤。关闭工作台时数据库继续运行，供下次启动和命令行工具使用。可通过 <http://127.0.0.1:8000/api/v2/storage> 核对数据库名、连接状态和事务支持。
+
+首次装载固定队列时，保持后端运行，在仓库根目录另开终端执行：
+
+```bash
+.venv/bin/python scripts/load_public_cohorts.py --commit --report outputs/cohorts-import.json
+```
+
+使用 SQLite 时，将 `MDT_STORAGE_BACKEND=sqlite` 写入仓库根目录的 `.env`。后端和导入脚本都会打开或创建 `outputs/research.sqlite3`。首次安装依赖、下载队列或拉取 Mongo 镜像需要联网，已有依赖和数据可用于离线 Mock 演示。
 
 固定清单含 6 个数据集版本。其中 5 个来源可从官方文件重建 3,086 个病例、57,040 个事件，GENIE 登记了来源、规模与获取条件。每个文件的大小、许可、筛选口径、标准 JSON 及可运行的 API 示例见[公开队列与数据集登记](data/public_cohorts/README.md)。
 
@@ -252,6 +259,38 @@ mdt-demo/
 ## MongoDB 配置与迁移
 
 复制 `.env.example` 为 `.env` 后按需调整 `MDT_MONGODB_URI` 和 `MDT_MONGODB_DATABASE`。默认数据库 `mdt_lab`，连接单节点 `mdt-rs`。也支持具备事务能力的 MongoDB Atlas/副本集；连接凭据仅放环境配置，不进入页面。选择 MongoDB 后连接失败会停止启动，不会偷偷回退到其他库。
+
+默认 `MDT_MONGODB_STARTUP=auto` 在 `127.0.0.1:27018` 使用项目的 `mdt-rs`。本机存储位于 `outputs/mongodb/`，Docker 存储使用 Compose 声明的 `mdt_mongodb` 命名卷。首次启动可用本机 `mongod` 或 Compose；已有原生库和项目卷按已识别的存储位置复用。已有 Docker 部署可显式选择 `MDT_MONGODB_STARTUP=docker`，本机部署可选 `native`。选择 `external` 时由管理员启动服务。自定义远程 URI 在默认模式下直接连接指定的服务。
+
+### 数据录入、导出与恢复
+
+- **病例录入**。在「外部医学数据集导入」页选择来源，上传文件、核对预检结果并确认导入。服务用一个事务保存病例版本、事件和导入批次。
+- **数据集登记录入与导出**。在同一页点击「导出数据集登记清单」可下载 `datasets.json`，内容包含每个版本的分类、许可和文件指纹。也可以在终端导出并提交清单。单批最多 50 条，脚本会为较大的清单分批提交。相同记录可重放，内容冲突时该批回滚，目标库维护自己的修订号和登记时间。
+
+```bash
+mkdir -p outputs/backups
+curl -fsS http://127.0.0.1:8000/api/v2/datasets/records/export.json -o outputs/backups/datasets.json
+.venv/bin/python scripts/register_datasets.py --file outputs/backups/datasets.json
+```
+
+**完整 MongoDB 数据库**。病例历史版本、事件、批次、登记、运行报告、审计和数据库内配置可用 MongoDB Database Tools 导出。为得到跨集合一致的单库归档，暂停应用和导入脚本的写入，并保留 MongoDB 运行。以下示例采用默认本机连接，把归档恢复到新的空库 `mdt_lab_restored`。
+
+```bash
+mkdir -p outputs/backups
+mdt_uri='mongodb://127.0.0.1:27018/?replicaSet=mdt-rs&directConnection=true'
+mongodump --uri="$mdt_uri" --db=mdt_lab --gzip --archive=outputs/backups/mdt_lab.archive.gz
+mongorestore --uri="$mdt_uri" --gzip --archive=outputs/backups/mdt_lab.archive.gz \
+  --nsInclude='mdt_lab.*' --nsFrom='mdt_lab.*' --nsTo='mdt_lab_restored.*' --stopOnError
+```
+
+需要从恢复库运行时，将 `MDT_MONGODB_DATABASE` 指向该库并重启后端。保留原加密主密钥（默认 `outputs/.model-settings.key`）以解密原模型设置；媒体、评审文件及其他磁盘产物按对应输出目录另行备份。
+
+使用 SQLite 时，可执行以下命令在线备份。在新的工作目录中恢复时，把备份作为该项目的 `outputs/research.sqlite3`，并配置 `MDT_STORAGE_BACKEND=sqlite`。加密主密钥与媒体文件同样需要单独保存。
+
+```bash
+mkdir -p outputs/backups
+sqlite3 outputs/research.sqlite3 ".backup 'outputs/backups/research.sqlite3'"
+```
 
 迁移前先停止应用（保留 MongoDB 运行），以免源库或目标库继续变化：
 

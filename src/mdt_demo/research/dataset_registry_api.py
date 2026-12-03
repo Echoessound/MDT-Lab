@@ -3,7 +3,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Query, Request, Response
 
-from .dataset_metadata import DatasetBatch, DatasetFilters, DatasetId, DatasetMetadata, DatasetPage, DatasetPatch
+from .dataset_metadata import DatasetBatch, DatasetFilters, DatasetId, DatasetManifest, DatasetMetadata, DatasetPage, DatasetPatch
 
 router = APIRouter(prefix="/api/v2/datasets/records", tags=["数据集登记"])
 Revision = Annotated[int, Query(ge=1)]
@@ -40,6 +40,12 @@ def page(request: Request, query: Annotated[DatasetPage, Query()]):
 @router.get("/stats")
 def stats(request: Request, query: Annotated[DatasetFilters, Query()]):
     return {"data": registry(request).stats(query)}
+
+
+@router.get("/export.json", response_model=DatasetManifest)
+def export_metadata(request: Request, response: Response):
+    response.headers["Content-Disposition"] = 'attachment; filename="datasets.json"'
+    return {"datasets": registry(request).export_metadata()}
 
 
 @router.get("/{dataset_id}")

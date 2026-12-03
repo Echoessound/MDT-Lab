@@ -22,6 +22,6 @@ elif [[ ! -f frontend/dist/index.html ]]; then
   exit 1
 fi
 
-echo 'MDT Lab 已准备就绪：http://127.0.0.1:8000'
+echo '正在启动 MDT Lab，服务就绪后访问 http://127.0.0.1:8000'
 echo '仅在本机运行；按 Ctrl+C 停止服务。'
 exec "$task_python" -m uvicorn mdt_demo.api:app --host 127.0.0.1 --port 8000 --workers 1

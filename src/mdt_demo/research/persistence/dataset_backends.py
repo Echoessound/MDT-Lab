@@ -64,6 +64,12 @@ class MongoDatasetRegistry(DatasetRegistry):
                     "offset": query.offset, "limit": query.limit}
         return self._transaction(read)
 
+    def export_metadata(self):
+        def read(tx):
+            rows = self.records.find({}, {"_id": 0, "metadata": 1}, session=tx).sort("_id", 1)
+            return [row["metadata"] for row in rows]
+        return self._transaction(read)
+
     @storage_errors
     def stats(self, query):
         facets = {"total": [{"$count": "n"}]}
@@ -159,6 +165,11 @@ class SQLiteDatasetRegistry(DatasetRegistry):
             rows = tx.execute(f"SELECT * FROM datasets{where} ORDER BY {order} LIMIT ? OFFSET ?", [*args, query.limit, query.offset])
             return {"items": [public_record(sqlite_record(r)) for r in rows], "total": total, "offset": query.offset, "limit": query.limit}
         return self._transaction(read)
+
+    def export_metadata(self):
+        with self.lock:
+            rows = self.db.execute("SELECT metadata FROM datasets ORDER BY dataset_id")
+            return [json.loads(row[0]) for row in rows]
 
     def stats(self, query):
         where, args = self._filter(query)

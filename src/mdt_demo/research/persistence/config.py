@@ -14,12 +14,14 @@ class StorageConfig:
     backend: str = "mongodb"
     uri: str = field(default=DEFAULT_MONGODB_URI, repr=False)
     database: str = "mdt_lab"
+    startup: str = "auto"
 
     @classmethod
     def from_env(cls):
         return cls(backend=os.getenv("MDT_STORAGE_BACKEND", "mongodb"),
                    uri=os.getenv("MDT_MONGODB_URI", DEFAULT_MONGODB_URI),
-                   database=os.getenv("MDT_MONGODB_DATABASE", "mdt_lab"))
+                   database=os.getenv("MDT_MONGODB_DATABASE", "mdt_lab"),
+                   startup=os.getenv("MDT_MONGODB_STARTUP", "auto"))
 
 
 def create_repository(config: StorageConfig, output_dir: Path) -> ResearchRepository:
