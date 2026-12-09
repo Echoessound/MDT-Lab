@@ -1,0 +1,24 @@
+# MDT Autopilot Work Package Board
+
+- **Updated**: `2026-12-10T01:40:00+08:00`
+- **Branch**: `feat/unified-dev`
+- **State**: `READY_FOR_CODEX`
+- **Active WP**: `WP-1`
+- **Codex Model**: `gpt-6.2-sol`
+
+## Backlog
+
+| WP | Title | Status | Attempts | Commit |
+| --- | --- | --- | --- | --- |
+| `WP-1` | Sanitized first-attempt candidate telemetry & offline A5 evidence-check ablation | `queued` | 0/2 | `-` |
+| `WP-2` | Complete Plan §6.3 metrics, expected_conflicts scoring, and stratified LaTeX/eval tables | `queued` | 0/2 | `-` |
+| `WP-3` | Multi-archive batch merging, full 9-file §6.4 pack, interleaving, rule-hints ablation & role config | `queued` | 0/2 | `-` |
+| `WP-4` | G05 empirical pilot budget/precision planner & test-split unseal gate | `queued` | 0/2 | `-` |
+| `WP-5` | Whole-repo repro integrity verifier, claim-evidence index & thesis acceptance documentation sync | `queued` | 0/2 | `-` |
+
+## Handoff Artifacts
+
+- Brief: [CURRENT_BRIEF.md](./CURRENT_BRIEF.md)
+- Codex Handoff: [CODEX_HANDOFF.md](./CODEX_HANDOFF.md)
+- Architect Verdict: [REVIEW_VERDICT.md](./REVIEW_VERDICT.md)
+- Event Log: [HISTORY.jsonl](./HISTORY.jsonl)

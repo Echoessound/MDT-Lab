@@ -1,0 +1,110 @@
+{
+  "protocol_version": "autopilot-board-v1",
+  "branch": "feat/unified-dev",
+  "codex_binary": "/Users/echo/.local/bin/codex",
+  "codex_model": "gpt-6.2-sol",
+  "max_attempts_per_wp": 2,
+  "state": "READY_FOR_CODEX",
+  "active_wp": "WP-1",
+  "updated_at": "2026-12-10T01:40:00+08:00",
+  "last_codex_started_at": null,
+  "last_codex_finished_at": null,
+  "last_codex_exit_code": null,
+  "work_packages": [
+    {
+      "id": "WP-1",
+      "title": "Sanitized first-attempt candidate telemetry & offline A5 evidence-check ablation",
+      "status": "queued",
+      "attempts": 0,
+      "max_attempts": 2,
+      "completed_commit": null,
+      "target_files": [
+        "src/mdt_demo/research/provider.py",
+        "src/mdt_demo/research/llm_benchmark.py",
+        "src/mdt_demo/research/evaluation.py",
+        "src/mdt_demo/research/archived_scoring.py",
+        "scripts/build_repro_pack.py",
+        "tests/test_evidence_ablation.py"
+      ],
+      "verification": [
+        ".venv/bin/python -m pytest -q tests/test_evidence_ablation.py tests/test_research_provider.py tests/test_g01_readiness.py tests/test_offline_llm_repro_pack.py tests/test_evaluation_statistics.py",
+        ".venv/bin/python outputs/experiments/acrin_unseen_dev_mock_v1/reproduce.py"
+      ]
+    },
+    {
+      "id": "WP-2",
+      "title": "Complete Plan §6.3 metrics, expected_conflicts scoring, and stratified LaTeX/eval tables",
+      "status": "queued",
+      "attempts": 0,
+      "max_attempts": 2,
+      "completed_commit": null,
+      "target_files": [
+        "src/mdt_demo/research/evaluation.py",
+        "src/mdt_demo/research/experiments.py",
+        "src/mdt_demo/research/engine.py",
+        "src/mdt_demo/research/workflow_designer.py",
+        "tests/test_evaluation_statistics.py",
+        "tests/test_llm_archive_evaluation.py"
+      ],
+      "verification": [
+        ".venv/bin/python -m pytest -q tests/test_evaluation_statistics.py tests/test_llm_archive_evaluation.py tests/test_offline_llm_repro_pack.py",
+        ".venv/bin/python outputs/experiments/acrin_unseen_dev_mock_v1/reproduce.py"
+      ]
+    },
+    {
+      "id": "WP-3",
+      "title": "Multi-archive batch merging, full 9-file §6.4 pack, interleaving, rule-hints ablation & role config",
+      "status": "queued",
+      "attempts": 0,
+      "max_attempts": 2,
+      "completed_commit": null,
+      "target_files": [
+        "src/mdt_demo/research/archived_scoring.py",
+        "scripts/build_repro_pack.py",
+        "src/mdt_demo/research/llm_benchmark.py",
+        "scripts/run_llm_benchmark.py",
+        "tests/test_batch_repro_extensions.py"
+      ],
+      "verification": [
+        ".venv/bin/python -m pytest -q tests/test_batch_repro_extensions.py tests/test_offline_llm_repro_pack.py tests/test_llm_archive_evaluation.py tests/test_g01_readiness.py"
+      ]
+    },
+    {
+      "id": "WP-4",
+      "title": "G05 empirical pilot budget/precision planner & test-split unseal gate",
+      "status": "queued",
+      "attempts": 0,
+      "max_attempts": 2,
+      "completed_commit": null,
+      "target_files": [
+        "src/mdt_demo/research/pilot_planning.py",
+        "scripts/plan_formal_experiment.py",
+        "tests/test_pilot_planning.py"
+      ],
+      "verification": [
+        ".venv/bin/python -m pytest -q tests/test_pilot_planning.py",
+        ".venv/bin/python scripts/plan_formal_experiment.py --cohort outputs/acrin_6668_increment_v1/frozen_cohort --archives outputs/experiments/acrin_unseen_dev_deepseek_pilot_v1/archive.jsonl outputs/experiments/acrin_unseen_dev_deepseek_calibration_v1/archive.jsonl --output-dir outputs/experiments/acrin_unseen_dev_g05_plan_v1"
+      ]
+    },
+    {
+      "id": "WP-5",
+      "title": "Whole-repo repro integrity verifier, claim-evidence index & thesis acceptance documentation sync",
+      "status": "queued",
+      "attempts": 0,
+      "max_attempts": 2,
+      "completed_commit": null,
+      "target_files": [
+        "scripts/verify_repro_integrity.py",
+        "tests/test_verify_repro_integrity.py",
+        "README.md",
+        "docs/总体开发进程与后续开发计划.md",
+        "docs/验收记录.md"
+      ],
+      "verification": [
+        ".venv/bin/python scripts/verify_repro_integrity.py --repo-root .",
+        ".venv/bin/python -m pytest -q -k \"not test_api_starts_reuses_and_reopens_local_mongodb\"",
+        "npm --prefix frontend run check && npm --prefix frontend run build"
+      ]
+    }
+  ]
+}

@@ -17,3 +17,4 @@ data/raw/
 .DS_Store
 .playwright-cli/
 *.log
+docs/autopilot/.runtime/
