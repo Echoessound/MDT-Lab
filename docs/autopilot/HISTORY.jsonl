@@ -1,1 +1,4 @@
 {"timestamp": "2026-12-10T01:40:00+08:00", "event": "initialized_autopilot", "branch": "feat/unified-dev", "active_wp": "WP-1", "baseline_commit": "fa02e49"}
+{"timestamp": "2026-12-10T01:46:20+08:00", "event": "prepare_codex", "wp_id": "WP-1", "attempt": 1, "model": "gpt-6.2-sol"}
+{"timestamp": "2026-12-10T01:54:55+08:00", "event": "finish_codex", "wp_id": "WP-1", "attempt": 1, "codex_exit_code": 0, "codex_status": "completed", "pytest_exit_code": 0, "dirty_count": 9}
+{"timestamp": "2026-12-10T06:17:36+08:00", "event": "record_verdict", "wp_id": "WP-1", "verdict": "READY_FOR_REVIEW", "commit_sha": "438fe77", "next_state": "READY_FOR_CODEX", "next_active_wp": "WP-2"}
