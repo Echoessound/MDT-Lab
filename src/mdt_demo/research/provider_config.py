@@ -1,9 +1,12 @@
 """Shared provider contracts and URL validation, independent of storage and HTTP execution."""
 
+from contextlib import contextmanager
 import ipaddress
+import itertools
 import socket
 from urllib.parse import urlsplit, urlunsplit
 
+import httpx
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
 
 class ProviderError(Exception):
@@ -69,3 +72,115 @@ class LLMConfigInput(BaseModel):
 
 def resolve_addresses(host: str) -> list[str]:
     return list({item[4][0] for item in socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)})
+
+
+def _validate_public_ips(addresses: list[str]) -> list[str]:
+    cleaned = list(dict.fromkeys(str(addr).strip() for addr in addresses if str(addr).strip()))
+    if not cleaned:
+        raise ProviderError("LLM_DNS_ERROR", "模型服务域名未返回可用公网地址，请检查网络与 DNS 服务。")
+    try:
+        parsed = [ipaddress.ip_address(value) for value in cleaned]
+    except ValueError:
+        raise ProviderError("LLM_DNS_ERROR", "模型服务域名解析结果格式无效。") from None
+    if not all(addr.is_global and not addr.is_multicast for addr in parsed):
+        raise ProviderError("LLM_PRIVATE_DESTINATION", "模型服务解析到了非公开地址，已拒绝连接。", 422)
+    return cleaned
+
+
+def resolve_public_doh_addresses(
+    host: str,
+    *,
+    doh_url: str = "https://dns.google/resolve",
+    transport=None,
+    timeout: float = 10.0,
+) -> list[str]:
+    """Resolve global IPv4 addresses via HTTPS DoH and validate every candidate."""
+    target = (host or "").strip().lower().rstrip(".")
+    if not target:
+        raise ProviderError("LLM_DNS_ERROR", "模型服务域名为空，无法执行公网 DNS 解析。")
+    try:
+        with httpx.Client(trust_env=False, transport=transport, timeout=timeout) as client:
+            resp = client.get(doh_url, params={"name": target, "type": "A"})
+            resp.raise_for_status()
+            dns = resp.json()
+    except (httpx.HTTPError, ValueError):
+        raise ProviderError("LLM_DNS_ERROR", "公网 DoH 域名解析失败，请检查网络与 DNS 服务。") from None
+    if not isinstance(dns, dict) or dns.get("Status") != 0:
+        raise ProviderError("LLM_DNS_ERROR", "公网 DoH 返回了失败的解析状态。")
+    questions = dns.get("Question")
+    if not isinstance(questions, list) or not questions or str(questions[0].get("name", "")).lower().rstrip(".") != target:
+        raise ProviderError("LLM_DNS_ERROR", "公网 DoH 响应与目标域名不匹配。")
+    answers = dns.get("Answer")
+    if not isinstance(answers, list):
+        raise ProviderError("LLM_DNS_ERROR", "公网 DoH 响应缺少有效解析记录。")
+
+    cname_name = target
+    for _ in range(len(answers)):
+        advanced = False
+        for record in answers:
+            if not isinstance(record, dict):
+                continue
+            rname = str(record.get("name", "")).lower().rstrip(".")
+            if rname == cname_name and record.get("type") == 5:
+                nxt = str(record.get("data", "")).lower().rstrip(".")
+                if nxt and nxt != cname_name:
+                    cname_name = nxt
+                    advanced = True
+                    break
+        if not advanced:
+            break
+
+    ipv4s = [
+        str(record.get("data", "")).strip()
+        for record in answers
+        if isinstance(record, dict)
+        and str(record.get("name", "")).lower().rstrip(".") == cname_name
+        and record.get("type") == 1
+    ]
+    return _validate_public_ips(ipv4s)
+
+
+@contextmanager
+def public_dns_routing(
+    host: str,
+    *,
+    addresses: list[str] | None = None,
+    doh_url: str = "https://dns.google/resolve",
+    transport=None,
+    timeout: float = 10.0,
+):
+    """Pin socket resolution for `host` to verified public IPs and rotate across them per connection."""
+    target = (host or "").strip().lower().rstrip(".")
+    resolved = _validate_public_ips(
+        addresses
+        if addresses is not None
+        else resolve_public_doh_addresses(target, doh_url=doh_url, transport=transport, timeout=timeout)
+    )
+    orig_lookup = socket.getaddrinfo
+    counter = itertools.count()
+
+    def lookup_public(req_host, port, *args, **kwargs):
+        text_host = (
+            req_host.decode("ascii", errors="ignore")
+            if isinstance(req_host, bytes)
+            else str(req_host or "")
+        ).strip().lower().rstrip(".")
+        if text_host == target:
+            if port is None:
+                results = []
+                for addr in resolved:
+                    results.extend(orig_lookup(addr, None, *args, **kwargs))
+                return results
+            start = next(counter) % len(resolved)
+            ordered = resolved[start:] + resolved[:start]
+            results = []
+            for addr in ordered:
+                results.extend(orig_lookup(addr, port, *args, **kwargs))
+            return results
+        return orig_lookup(req_host, port, *args, **kwargs)
+
+    socket.getaddrinfo = lookup_public
+    try:
+        yield list(resolved)
+    finally:
+        socket.getaddrinfo = orig_lookup

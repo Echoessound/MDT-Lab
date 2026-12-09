@@ -112,3 +112,20 @@ def test_legacy_seed_archive_reconstructed_without_inventing_execution_source(ar
     archive.write_text(json.dumps(data))
     with pytest.raises(ValueError, match="指纹与归档不符"):
         pack.build_repro_pack(output_dir=out, llm_archive=archive, annotations_path=refs)
+
+
+def test_archive_scoring_handles_legacy_attempts_without_finish_reason(archived_batch, tmp_path):
+    archive, refs = archived_batch
+    data = json.loads(archive.read_bytes())
+    for matrix in data["matrices"].values():
+        for traj in matrix["trajectories"].values():
+            for mc in traj.get("model_calls", []):
+                for att in mc.get("http_attempts", []):
+                    att.pop("finish_reason", None)
+                    att.pop("error_kind", None)
+    archive.write_text(json.dumps(data))
+    out = tmp_path / "legacy_attempts_scored"
+    summary = pack.build_repro_pack(output_dir=out, llm_archive=archive, annotations_path=refs)
+    assert summary["scenario_count"] == 6
+    assert (out / "scores.csv").is_file()
+    assert (out / "statistics_summary.json").is_file()

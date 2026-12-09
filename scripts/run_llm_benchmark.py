@@ -7,11 +7,13 @@ appear in shell history, manifest JSON, or reproduction artifacts.
 from __future__ import annotations
 
 import argparse
+from contextlib import nullcontext
 import hashlib
 import json
 import os
 from pathlib import Path
 import sys
+from urllib.parse import urlsplit
 
 from pydantic import SecretStr, ValidationError
 from dotenv import dotenv_values
@@ -29,7 +31,7 @@ from mdt_demo.research.llm_checkpoint import (
     RESULTS, BatchPaused, TrajectoryCheckpoint, build_plan, open_checkpoint,
 )
 from mdt_demo.research.provider import RunLLM, default_response_format, is_deepseek_endpoint, prompt_version
-from mdt_demo.research.provider_config import LLMConfigInput, ProviderError
+from mdt_demo.research.provider_config import LLMConfigInput, ProviderError, public_dns_routing
 
 
 def _format_known_usage(suite: dict) -> str:
@@ -68,6 +70,25 @@ def _paired_inputs(args):
             for case in cases
             for event in (case.timeline if args.triggers == "all" else case.timeline[-1:])
         ]
+    scenario_filter = list(dict.fromkeys(getattr(args, "scenario_id", None) or []))
+    if scenario_filter:
+        available = {row["scenario_id"] for row in rows}
+        unknown = [sid for sid in scenario_filter if sid not in available]
+        if unknown:
+            raise ValueError(f"指定的截点不在当前所选范围内：{', '.join(unknown)}")
+        wanted = set(scenario_filter)
+        rows = [row for row in rows if row["scenario_id"] in wanted]
+        if args.frozen_cohort is not None:
+            selected_bytes = "".join(scenario_manifest_lines(rows)).encode("utf-8")
+            dataset = {
+                **dataset,
+                "selected_scenario_manifest_sha256": hashlib.sha256(selected_bytes).hexdigest(),
+                "selected_family_count": len({row["case_family_id"] for row in rows}),
+                "selected_scenario_count": len(rows),
+                "scenario_filter": scenario_filter,
+            }
+        else:
+            dataset = {**dataset, "scenario_filter": scenario_filter}
     if not rows:
         raise ValueError("所选队列没有可执行的截点。")
     cases_by_version = {(case.case_id, case.version): case for case in cases}
@@ -78,7 +99,11 @@ def _run_paired(args, config, thinking_mode):
     dataset, planned = _paired_inputs(args)
 
     def create_llm():
-        return RunLLM(config, response_format_mode=args.json_mode)
+        return RunLLM(
+            config,
+            response_format_mode=args.json_mode,
+            transport_retries=args.transport_retries,
+        )
 
     model = {
         "model": config.model, "provider": config.provider, "base_url": config.base_url,
@@ -87,6 +112,8 @@ def _run_paired(args, config, thinking_mode):
         "max_output_tokens_per_request": args.max_tokens, "timeout_seconds": args.timeout,
         "execution_source": create_llm().execution_source,
     }
+    if args.transport_retries != 1:
+        model["transport_retries"] = args.transport_retries
     plan, snapshots = build_plan(dataset, planned, model, args.repeat_index, Path(__file__).resolve())
     with open_checkpoint(args.output_dir, plan, args.resume, args.max_requests) as (db, budget):
         checkpoint = TrajectoryCheckpoint(db, args.output_dir, plan, budget, args.max_trajectories, args.retry_failed)
@@ -133,8 +160,11 @@ def main() -> int:
     parser.add_argument("--api-key-env", default="MDT_LLM_API_KEY", help="存放密钥的环境变量名")
     parser.add_argument("--env-file", type=Path, help="可选的本机 .env 文件；进程环境变量优先")
     parser.add_argument("--temperature", type=float, default=0.0)
-    parser.add_argument("--max-tokens", type=int, default=800)
+    parser.add_argument("--max-tokens", type=int, default=None,
+                        help="单次输出 token 上限（preflight/smoke 默认 800；paired 默认 2000 以避免多事件截断）")
     parser.add_argument("--timeout", type=float, default=30.0)
+    parser.add_argument("--transport-retries", type=int, default=1,
+                        help="传输层异常（connect_error/timeout/429/5xx）重试次数，范围 1–4（默认 1；结构校验重试始终固定为 1）")
     parser.add_argument("--json-mode", choices=["json_schema", "json_object"],
                         help="输出约束。默认使用 json_schema；DeepSeek 官方端点默认使用 json_object。")
     parser.add_argument("--sleep-seconds", type=float, default=0.5, help="相邻场景/方法组间限流间隔秒数")
@@ -154,10 +184,24 @@ def main() -> int:
     parser.add_argument("--max-requests", type=int, help="配对批次累计 HTTP 尝试硬上限，含重试及恢复前的用量")
     parser.add_argument("--max-trajectories", type=int, help="本次最多新运行的唯一轨迹数，达到后可续跑")
     parser.add_argument("--repeat-index", type=int, default=1, help="独立重复实验序号，默认 1，每次重复使用新目录")
+    parser.add_argument("--public-dns", action="store_true",
+                        help="先通过 HTTPS DoH 解析并校验目标主机的公网 IPv4，并在请求间轮转连接 IP")
+    parser.add_argument("--scenario-id", action="append", default=[],
+                        help="可选（paired 模式）：仅运行指定的场景编号（可重复传入，须位于当前所选范围内）")
     args = parser.parse_args()
+    if args.max_tokens is None:
+        args.max_tokens = 2000 if args.mode == "paired" else 800
+    if not 1 <= args.transport_retries <= 4:
+        parser.error("--transport-retries 必须在 1 与 4 之间。")
+    if args.mode == "paired" and args.max_tokens < 1600:
+        print(
+            f"提示：当前 paired 模式 --max-tokens={args.max_tokens} 低于 1600，多事件（≥4）截点可能因达到输出上限而被截断；建议 >= 1600。",
+            file=sys.stderr,
+        )
     if args.mode != "paired" and (args.resume or args.retry_failed or args.repeat_index != 1 or
-                                  args.max_requests is not None or args.max_trajectories is not None):
-        parser.error("检查点、重复序号和预算参数需要 --mode paired。")
+                                  args.max_requests is not None or args.max_trajectories is not None
+                                  or args.scenario_id):
+        parser.error("检查点、重复序号、截点过滤和预算参数需要 --mode paired。")
     if args.retry_failed and not args.resume:
         parser.error("--retry-failed 需要与 --resume 一起使用。")
     if args.repeat_index < 1 or any(n is not None and n < 0 for n in (args.max_requests, args.max_trajectories)):
@@ -226,32 +270,39 @@ def main() -> int:
 
     args.output_dir.mkdir(parents=True, exist_ok=True)
 
+    dns_ctx = (
+        public_dns_routing(urlsplit(config.base_url).hostname or "")
+        if args.public_dns
+        else nullcontext()
+    )
     try:
-        if args.mode == "smoke":
-            result = run_g01_smoke_suite(
-                config,
-                response_format_mode=args.json_mode,
-                sleep_seconds=args.sleep_seconds,
-            )
-            out_path = args.output_dir / "g01_smoke_report.json"
-            out_path.write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-            compat = result["compatibility"]
-            suite = result["suite_metrics"]
-            print(
-                f"{out_path} · 连接={'通过' if compat['connection_passed'] else '失败'} · "
-                f"三场景全部完成={'是' if compat['all_scenarios_completed'] else '否'} · "
-                f"首轮合法引用率={compat['first_attempt_citation_valid_rate']} · "
-                f"时序防泄漏={'全部通过' if compat['all_temporal_audits_passed'] else '异常'} · "
-                f"{_format_known_usage(suite)}"
-            )
-            return 0 if (compat["connection_passed"] and compat["all_scenarios_completed"] and compat["all_temporal_audits_passed"]) else 1
+        with dns_ctx:
+            if args.mode == "smoke":
+                result = run_g01_smoke_suite(
+                    config,
+                    response_format_mode=args.json_mode,
+                    sleep_seconds=args.sleep_seconds,
+                    transport_retries=args.transport_retries,
+                )
+                out_path = args.output_dir / "g01_smoke_report.json"
+                out_path.write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+                compat = result["compatibility"]
+                suite = result["suite_metrics"]
+                print(
+                    f"{out_path} · 连接={'通过' if compat['connection_passed'] else '失败'} · "
+                    f"三场景全部完成={'是' if compat['all_scenarios_completed'] else '否'} · "
+                    f"首轮合法引用率={compat['first_attempt_citation_valid_rate']} · "
+                    f"时序防泄漏={'全部通过' if compat['all_temporal_audits_passed'] else '异常'} · "
+                    f"{_format_known_usage(suite)}"
+                )
+                return 0 if (compat["connection_passed"] and compat["all_scenarios_completed"] and compat["all_temporal_audits_passed"]) else 1
 
-        try:
-            return _run_paired(args, config, thinking_mode)
-        except APIError as exc:
-            parser.error(f"{exc.code}: {exc.message}")
-        except (ValueError, OSError) as exc:
-            parser.error(str(exc))
+            try:
+                return _run_paired(args, config, thinking_mode)
+            except APIError as exc:
+                parser.error(f"{exc.code}: {exc.message}")
+            except (ValueError, OSError) as exc:
+                parser.error(str(exc))
     except ProviderError as exc:
         parser.exit(2, f"{exc.code}: {exc.message}\n")
 

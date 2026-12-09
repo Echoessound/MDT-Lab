@@ -99,8 +99,9 @@ def open_checkpoint(directory, plan, resume, max_requests):
                 raise ValueError("该检查点没有可恢复的计划。")
             used = db.execute("SELECT count(*) FROM requests").fetchone()[0]
             if max_requests is None:
-                # B0 <= 2; B1/A4 <= 8 each; B3/A1/A3 <= 16 each.
-                budget = previous["budget"] if previous else 66 * len(plan["scenarios"])
+                # B0 <= 2; B1/A4 <= 8 each; B3/A1/A3 <= 16 each (scaled when transport_retries > 1).
+                per_call_attempts = 1 + int(plan.get("transport_retries", 1))
+                budget = previous["budget"] if previous else 33 * per_call_attempts * len(plan["scenarios"])
             else:
                 budget = max_requests
             if budget < used:

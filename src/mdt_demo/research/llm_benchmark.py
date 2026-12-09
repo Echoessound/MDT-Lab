@@ -190,6 +190,8 @@ def _single_llm_b0(source: ResearchCase, frozen: ResearchCase, trigger_id: str, 
         error_code = exc.code
     except (ValidationError, ValueError):
         error_code = "LLM_INVALID_OUTPUT"
+    finally:
+        llm.close()
 
     wall_ms = round((time.monotonic() - started) * 1000, 2)
     decision = opinion["decision"] if opinion else None
@@ -272,8 +274,11 @@ def _llm_trajectory(
             calls.append(record)
 
     call_model.metrics = llm.metrics
-    report = execute(run_case, request, f"llm_{method_id}", lambda *args: None, lambda: False,
-                     llm=call_model, allow_discussion=discussion)
+    try:
+        report = execute(run_case, request, f"llm_{method_id}", lambda *args: None, lambda: False,
+                         llm=call_model, allow_discussion=discussion)
+    finally:
+        llm.close()
     wall_ms = round((time.monotonic() - started) * 1000, 2)
     audit = audit_temporal_boundary(audit_source, report)
     successful_calls = len(report["initial_opinions"]) + sum(
@@ -295,6 +300,7 @@ def _llm_trajectory(
         "discussion_rounds": report["discussion_rounds"],
         "valid_opinions": len(report["final_opinions"]),
         "failed_calls": report["metrics"]["agent_calls"] - successful_calls,
+        "error_code": next((call["error_code"] for call in calls if call.get("error_code")), None),
         "status": report["status"],
         "pre_gate_decision": _plurality(report["final_opinions"]),
         "final_decision": report["final_decision"],
@@ -318,6 +324,7 @@ def run_g01_smoke_suite(
     resolver=resolve_addresses,
     response_format_mode: str | None = None,
     sleep_seconds: float = 0.0,
+    transport_retries: int = 1,
 ) -> dict:
     """Execute the Plan G01 / S1 end-to-end LLM compatibility & smoke validation suite."""
     suite_started = time.monotonic()
@@ -326,7 +333,13 @@ def run_g01_smoke_suite(
     sanitized = _sanitized_config(config, response_format_mode)
 
     # 1. Connection test (no patient data)
-    conn_llm = RunLLM(config, transport=transport, resolver=resolver, response_format_mode=response_format_mode)
+    conn_llm = RunLLM(
+        config,
+        transport=transport,
+        resolver=resolver,
+        response_format_mode=response_format_mode,
+        transport_retries=transport_retries,
+    )
     t0 = time.monotonic()
     connection = {"ok": False, "error_code": None, "message": "", "wall_clock_ms": 0.0}
     try:
@@ -335,6 +348,8 @@ def run_g01_smoke_suite(
     except ProviderError as exc:
         connection.update(ok=False, error_code=exc.code, message=exc.message,
                           wall_clock_ms=round((time.monotonic() - t0) * 1000, 2))
+    finally:
+        conn_llm.close()
     connection["metrics"] = {**conn_llm.metrics, **conn_llm.usage_summary()}
 
     cases_by_id = {case.case_id: case for case in seed_cases()}
@@ -343,6 +358,7 @@ def run_g01_smoke_suite(
         "first_attempt_calls": 0,
         "first_attempt_valid": 0,
         "first_attempt_schema_failures": 0,
+        "first_attempt_truncation_failures": 0,
         "first_attempt_evidence_failures": 0,
         "first_attempt_http_or_refusal_failures": 0,
         "first_attempt_candidate_citations": 0,
@@ -357,11 +373,20 @@ def run_g01_smoke_suite(
         if sleep_seconds > 0 and runs:
             time.sleep(sleep_seconds)
         case = cases_by_id[case_id]
-        run_llm = RunLLM(config, transport=transport, resolver=resolver, response_format_mode=response_format_mode)
+        run_llm = RunLLM(
+            config,
+            transport=transport,
+            resolver=resolver,
+            response_format_mode=response_format_mode,
+            transport_retries=transport_retries,
+        )
         request = RunRequest(case_id=case_id, case_version=1, trigger_event_id=trigger_id,
                              mode="llm", routing_mode="event")
         started = time.monotonic()
-        report = execute(case, request, f"g01_{case_id}_{trigger_id}", lambda *args: None, lambda: False, llm=run_llm)
+        try:
+            report = execute(case, request, f"g01_{case_id}_{trigger_id}", lambda *args: None, lambda: False, llm=run_llm)
+        finally:
+            run_llm.close()
         wall_ms = round((time.monotonic() - started) * 1000, 2)
         audit = audit_temporal_boundary(case, report)
         telemetry = run_llm.validation_summary()

@@ -62,6 +62,59 @@ def _count(value) -> int | None:
     return value if type(value) is int and value >= 0 else None
 
 
+DOCUMENTED_FINISH_REASONS: frozenset[str] = frozenset({
+    "stop",
+    "length",
+    "content_filter",
+    "tool_calls",
+    "function_call",
+    "insufficient_system_resource",
+})
+ALLOWED_FINISH_REASONS: frozenset[str] = DOCUMENTED_FINISH_REASONS | {"other"}
+
+
+def sanitized_finish_reason(value: object) -> str | None:
+    """Keep only documented upstream enums in attempt logs and offline reports."""
+    if value is None:
+        return None
+    if isinstance(value, str) and value in DOCUMENTED_FINISH_REASONS:
+        return value
+    return "other"
+
+
+def classify_transport_error(exc: BaseException) -> str:
+    """Return a sanitized enum label for an httpx transport error without reading exc strings."""
+    mapping = (
+        (httpx.ConnectTimeout, "connect_timeout"),
+        (httpx.ReadTimeout, "read_timeout"),
+        (httpx.WriteTimeout, "write_timeout"),
+        (httpx.PoolTimeout, "pool_timeout"),
+        (httpx.TimeoutException, "timeout"),
+        (httpx.ConnectError, "connect_error"),
+        (httpx.RemoteProtocolError, "remote_protocol_error"),
+        (httpx.LocalProtocolError, "local_protocol_error"),
+        (httpx.ReadError, "read_error"),
+        (httpx.WriteError, "write_error"),
+        (httpx.CloseError, "close_error"),
+        (httpx.ProxyError, "proxy_error"),
+        (httpx.NetworkError, "network_error"),
+        (httpx.ProtocolError, "protocol_error"),
+        (httpx.TransportError, "transport_error"),
+    )
+    for exc_type, label in mapping:
+        if isinstance(exc, exc_type):
+            return label
+    return "http_error"
+
+
+class _OutputValidationError(ValueError):
+    """Internal marker carrying a sanitized validation failure enum."""
+
+    def __init__(self, kind: str):
+        super().__init__(kind)
+        self.kind = kind
+
+
 class RunLLM:
     """A frozen configuration per run. Never expose raw HTTP bodies or exception strings."""
 
@@ -69,9 +122,14 @@ class RunLLM:
                  response_format_mode: str | None = None,
                  thinking_mode: Literal["auto", "disabled", "enabled"] | None = None,
                  cancel_check: Callable[[], bool] | None = None,
-                 deadline_monotonic: float | None = None):
+                 deadline_monotonic: float | None = None,
+                 transport_retries: int = 1):
         self._config = config.model_copy(deep=True)
         self._transport, self._resolver = transport, resolver
+        self._client: httpx.Client | None = None
+        if type(transport_retries) is not int or not 1 <= transport_retries <= 4:
+            raise ValueError("transport_retries must be an integer between 1 and 4")
+        self._transport_retries = transport_retries
         self.execution_source = "provider_http" if transport is None else "injected_transport"
         self.before_http_attempt: Callable[[int], None] | None = None
         self.after_http_attempt: Callable[[dict], None] | None = None
@@ -93,6 +151,7 @@ class RunLLM:
             "first_attempt_calls": 0,
             "first_attempt_valid": 0,
             "first_attempt_schema_failures": 0,
+            "first_attempt_truncation_failures": 0,
             "first_attempt_evidence_failures": 0,
             "first_attempt_http_or_refusal_failures": 0,
             "first_attempt_candidate_citations": 0,
@@ -107,6 +166,31 @@ class RunLLM:
         self._known_completion_tokens = 0
         self._prompt_usage_requests = 0
         self._completion_usage_requests = 0
+
+    def _get_client(self) -> httpx.Client:
+        if self._client is None:
+            self._client = httpx.Client(
+                transport=self._transport,
+                follow_redirects=False,
+                trust_env=False,
+            )
+        return self._client
+
+    def _reset_client(self) -> None:
+        if self._client is not None:
+            try:
+                self._client.close()
+            finally:
+                self._client = None
+
+    def close(self) -> None:
+        self._reset_client()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        self.close()
 
     def usage_summary(self) -> dict:
         """Sanitized known token subtotals and covered HTTP request counts."""
@@ -210,22 +294,35 @@ class RunLLM:
                 self._thinking_mode == "disabled"
                 or (self._thinking_mode == "auto" and is_deepseek_endpoint(config))
             )
-            for attempt in range(2):
+            attempt_index = 0
+            transport_retries_used = 0
+            schema_retries_used = 0
+            thinking_retried = False
+            next_sleep_kind: str | None = None
+            max_total_attempts = 1 + self._transport_retries
+            while attempt_index < max_total_attempts:
                 if self.cancel_check is not None and self.cancel_check():
                     from .engine import WorkflowCancelled
                     raise WorkflowCancelled()
-                if attempt:
-                    time.sleep(0.1)
+                if attempt_index > 0:
+                    if self._transport is not None:
+                        sleep_for = 0.1
+                    elif next_sleep_kind == "transport":
+                        sleep_for = min(4.0, 0.5 * (2 ** max(0, transport_retries_used - 1)))
+                    else:
+                        sleep_for = 0.5
+                    time.sleep(sleep_for)
                     if self.cancel_check is not None and self.cancel_check():
                         from .engine import WorkflowCancelled
                         raise WorkflowCancelled()
                 if self.before_http_attempt is not None:
-                    self.before_http_attempt(attempt)
+                    self.before_http_attempt(attempt_index)
                 started = time.monotonic()
+                current_attempt = attempt_index + 1
                 self.metrics["llm_calls"] += 1
                 self.metrics["prompt_tokens"] = None
                 self.metrics["completion_tokens"] = None
-                if attempt:
+                if attempt_index > 0:
                     self.metrics["retry_count"] += 1
                 payload = {
                     "model": config.model, "messages": request_messages,
@@ -245,39 +342,65 @@ class RunLLM:
                     request_timeout = max(0.05, min(config.timeout_seconds, remaining))
                 valid = False
                 prompt_tokens = completion_tokens = None
+                error_kind: str | None = None
+                finish_reason = None
                 try:
-                    with httpx.Client(timeout=request_timeout, transport=self._transport,
-                                      follow_redirects=False, trust_env=False) as client:
-                        response = client.post(
-                            config.base_url + "/chat/completions", json=payload,
-                            headers={"Authorization": "Bearer " + config.api_key.get_secret_value()},
-                        )
+                    response = self._get_client().post(
+                        config.base_url + "/chat/completions", json=payload,
+                        headers={"Authorization": "Bearer " + config.api_key.get_secret_value()},
+                        timeout=request_timeout,
+                    )
                     if response.status_code != 200:
                         self._usage(None)
-                        if track_telemetry and attempt == 0:
+                        if track_telemetry and attempt_index == 0:
                             self.validation_telemetry["first_attempt_http_or_refusal_failures"] += 1
                         if response.status_code in {401, 403}:
-                            raise ProviderError("LLM_AUTHENTICATION_ERROR", "模型服务拒绝认证，请检查密钥和模型访问权限。", attempts=attempt + 1)
+                            error_kind = "http_auth_error"
+                            raise ProviderError("LLM_AUTHENTICATION_ERROR", "模型服务拒绝认证，请检查密钥和模型访问权限。", attempts=current_attempt)
                         if response.status_code == 429:
-                            final_error = ProviderError("LLM_RATE_LIMIT", "模型服务限流，有限重试后仍未完成。", attempts=attempt + 1)
-                        elif response.status_code >= 500:
-                            final_error = ProviderError("LLM_PROVIDER_ERROR", "模型服务暂时不可用，有限重试后仍未完成。", attempts=attempt + 1)
-                        elif response.status_code == 400 and attempt == 0 and "thinking" in payload:
+                            error_kind = "http_rate_limit"
+                            final_error = ProviderError("LLM_RATE_LIMIT", "模型服务限流，有限重试后仍未完成。", attempts=current_attempt)
+                            if transport_retries_used < self._transport_retries:
+                                transport_retries_used += 1
+                                next_sleep_kind = "transport"
+                                attempt_index += 1
+                                continue
+                            break
+                        if response.status_code >= 500:
+                            error_kind = "http_server_error"
+                            final_error = ProviderError("LLM_PROVIDER_ERROR", "模型服务暂时不可用，有限重试后仍未完成。", attempts=current_attempt)
+                            if transport_retries_used < self._transport_retries:
+                                transport_retries_used += 1
+                                next_sleep_kind = "transport"
+                                attempt_index += 1
+                                continue
+                            break
+                        if response.status_code == 400 and attempt_index == 0 and not thinking_retried and "thinking" in payload:
+                            error_kind = "http_thinking_rejected"
                             send_thinking = False
-                            final_error = ProviderError("LLM_REQUEST_REJECTED", "模型服务拒绝 thinking 参数，已回退标准请求重试。", attempts=attempt + 1)
-                        else:
-                            raise ProviderError("LLM_REQUEST_REJECTED", "模型服务拒绝请求，请核对模型名、输出格式和生成参数。", attempts=attempt + 1)
-                        continue
+                            thinking_retried = True
+                            final_error = ProviderError("LLM_REQUEST_REJECTED", "模型服务拒绝 thinking 参数，已回退标准请求重试。", attempts=current_attempt)
+                            next_sleep_kind = "thinking"
+                            attempt_index += 1
+                            continue
+                        error_kind = "http_request_rejected"
+                        raise ProviderError("LLM_REQUEST_REJECTED", "模型服务拒绝请求，请核对模型名、输出格式和生成参数。", attempts=current_attempt)
                     try:
                         outer = response.json()
                         if not isinstance(outer, dict):
                             raise ValueError("invalid envelope")
                     except ValueError:
                         self._usage(None)
-                        if track_telemetry and attempt == 0:
+                        error_kind = "invalid_envelope"
+                        if track_telemetry and attempt_index == 0:
                             self.validation_telemetry["first_attempt_schema_failures"] += 1
-                        final_error = ProviderError("LLM_INVALID_OUTPUT", "模型服务响应不是有效 JSON。", attempts=attempt + 1)
-                        continue
+                        final_error = ProviderError("LLM_INVALID_OUTPUT", "模型服务响应不是有效 JSON。", attempts=current_attempt)
+                        if schema_retries_used < 1:
+                            schema_retries_used += 1
+                            next_sleep_kind = "validation"
+                            attempt_index += 1
+                            continue
+                        break
                     prompt_tokens, completion_tokens = self._usage(outer.get("usage"))
                     if prompt_tokens is not None:
                         local_prompt_tokens += prompt_tokens
@@ -286,46 +409,80 @@ class RunLLM:
                         local_completion_tokens += completion_tokens
                         local_completion_requests += 1
                     try:
-                        choices = outer["choices"]
+                        choices = outer.get("choices")
                         if not isinstance(choices, list) or not choices:
-                            raise ValueError("invalid choices")
+                            raise _OutputValidationError("malformed_choices")
                         choice = choices[0]
                         if not isinstance(choice, dict):
-                            raise ValueError("invalid choice")
-                        message = choice["message"]
+                            raise _OutputValidationError("malformed_choices")
+                        finish_reason = sanitized_finish_reason(choice.get("finish_reason"))
+                        message = choice.get("message")
                         if not isinstance(message, dict):
-                            raise ValueError("invalid message")
+                            raise _OutputValidationError("malformed_choices")
                         if message.get("refusal"):
-                            if track_telemetry and attempt == 0:
+                            error_kind = "model_refused"
+                            if track_telemetry and attempt_index == 0:
                                 self.validation_telemetry["first_attempt_http_or_refusal_failures"] += 1
-                            raise ProviderError("LLM_REFUSED", "模型拒绝了本次资料审阅请求，已保留失败状态。", attempts=attempt + 1)
+                            raise ProviderError("LLM_REFUSED", "模型拒绝了本次资料审阅请求，已保留失败状态。", attempts=current_attempt)
                         reasoning = message.get("reasoning_content")
                         if isinstance(reasoning, str) and reasoning.strip():
                             self.last_reasoning = reasoning.strip()
-                        if choice.get("finish_reason") not in {None, "stop"}:
-                            raise ValueError("incomplete output")
-                        content = message["content"]
+                        if finish_reason not in {None, "stop"}:
+                            if finish_reason == "length":
+                                raise _OutputValidationError("output_truncated")
+                            if finish_reason == "content_filter":
+                                raise _OutputValidationError("content_filtered")
+                            raise _OutputValidationError("incomplete_finish_reason")
+                        content = message.get("content")
                         if not isinstance(content, str):
-                            raise ValueError("invalid content")
-                        raw = json.loads(content)
-                        if track_telemetry and attempt == 0 and registry is not None:
+                            raise _OutputValidationError("malformed_choices")
+                        try:
+                            raw = json.loads(content)
+                        except json.JSONDecodeError:
+                            raise _OutputValidationError("invalid_json") from None
+                        if track_telemetry and attempt_index == 0 and registry is not None:
                             self._record_first_attempt_candidates(raw, registry)
                         result = validate(raw)
-                    except (ValueError, KeyError, TypeError, IndexError, ValidationError) as exc:
-                        if track_telemetry and attempt == 0:
-                            if isinstance(exc, ValueError) and str(exc) in {"invalid role or evidence", "unsupported claim"}:
+                    except (_OutputValidationError, ValueError, KeyError, TypeError, IndexError, ValidationError) as exc:
+                        if isinstance(exc, _OutputValidationError):
+                            error_kind = exc.kind
+                        elif isinstance(exc, ValidationError):
+                            error_kind = "schema_validation_error"
+                        elif isinstance(exc, ValueError) and str(exc) == "invalid role or evidence":
+                            error_kind = "invalid_role_or_evidence"
+                        elif isinstance(exc, ValueError) and str(exc) == "unsupported claim":
+                            error_kind = "unsupported_claim"
+                        else:
+                            error_kind = "invalid_output"
+                        if track_telemetry and attempt_index == 0:
+                            if error_kind in {"invalid_role_or_evidence", "unsupported_claim"}:
                                 self.validation_telemetry["first_attempt_evidence_failures"] += 1
                             else:
                                 self.validation_telemetry["first_attempt_schema_failures"] += 1
-                        final_error = ProviderError("LLM_INVALID_OUTPUT", "模型输出未通过结构或证据校验，已达到一次修正重试上限。", attempts=attempt + 1)
-                        request_messages = initial_messages + [{"role": "user", "content": (
-                            "The previous response failed schema or evidence validation. Return the required JSON. "
-                            "Use the assigned agent_id, only registered evidence_ids, and copy cited fact keys and values exactly."
-                        )}]
-                        continue
+                                if error_kind == "output_truncated":
+                                    self.validation_telemetry["first_attempt_truncation_failures"] += 1
+                        final_error = ProviderError("LLM_INVALID_OUTPUT", "模型输出未通过结构或证据校验，已达到一次修正重试上限。", attempts=current_attempt)
+                        if schema_retries_used < 1:
+                            schema_retries_used += 1
+                            if error_kind == "output_truncated":
+                                retry_note = (
+                                    "The previous response was truncated at the max_tokens limit before completing valid JSON. "
+                                    "Return a concise, complete JSON object matching the schema: keep summary brief and include "
+                                    "only the most essential evidence_ids and claims using registered IDs and exact fact keys and values."
+                                )
+                            else:
+                                retry_note = (
+                                    "The previous response failed schema or evidence validation. Return the required JSON. "
+                                    "Use the assigned agent_id, only registered evidence_ids, and copy cited fact keys and values exactly."
+                                )
+                            request_messages = initial_messages + [{"role": "user", "content": retry_note}]
+                            next_sleep_kind = "validation"
+                            attempt_index += 1
+                            continue
+                        break
                     if track_telemetry:
                         self.validation_telemetry["final_valid_calls"] += 1
-                        if attempt == 0:
+                        if attempt_index == 0:
                             self.validation_telemetry["first_attempt_valid"] += 1
                         else:
                             self.validation_telemetry["retry_recovered"] += 1
@@ -333,27 +490,46 @@ class RunLLM:
                     return result, {
                         "provider": config.provider, "model": config.model,
                         "prompt_version": prompt_version(self._response_format_mode),
-                        "attempts": attempt + 1,
-                        "prompt_tokens": local_prompt_tokens if local_prompt_requests == attempt + 1 else None,
-                        "completion_tokens": local_completion_tokens if local_completion_requests == attempt + 1 else None,
+                        "attempts": current_attempt,
+                        "prompt_tokens": local_prompt_tokens if local_prompt_requests == current_attempt else None,
+                        "completion_tokens": local_completion_tokens if local_completion_requests == current_attempt else None,
                     }
                 except ProviderError as exc:
                     final_error = exc
                     raise
-                except httpx.TimeoutException:
+                except httpx.TimeoutException as exc:
                     self._usage(None)
-                    if track_telemetry and attempt == 0:
+                    self._reset_client()
+                    error_kind = classify_transport_error(exc)
+                    if track_telemetry and attempt_index == 0:
                         self.validation_telemetry["first_attempt_http_or_refusal_failures"] += 1
-                    final_error = ProviderError("LLM_TIMEOUT", "模型请求超时，有限重试后仍未完成。", attempts=attempt + 1)
-                except httpx.HTTPError:
+                    final_error = ProviderError("LLM_TIMEOUT", "模型请求超时，有限重试后仍未完成。", attempts=current_attempt)
+                    if transport_retries_used < self._transport_retries:
+                        transport_retries_used += 1
+                        next_sleep_kind = "transport"
+                        attempt_index += 1
+                        continue
+                    break
+                except httpx.HTTPError as exc:
                     self._usage(None)
-                    if track_telemetry and attempt == 0:
+                    self._reset_client()
+                    error_kind = classify_transport_error(exc)
+                    if track_telemetry and attempt_index == 0:
                         self.validation_telemetry["first_attempt_http_or_refusal_failures"] += 1
-                    final_error = ProviderError("LLM_NETWORK_ERROR", "无法连接模型服务，请检查网络与服务地址。", attempts=attempt + 1)
+                    final_error = ProviderError("LLM_NETWORK_ERROR", "无法连接模型服务，请检查网络与服务地址。", attempts=current_attempt)
+                    if transport_retries_used < self._transport_retries:
+                        transport_retries_used += 1
+                        next_sleep_kind = "transport"
+                        attempt_index += 1
+                        continue
+                    break
                 finally:
                     if self.attempt_log is not None:
                         self.attempt_log.append({
-                            "attempt": attempt + 1, "error_code": None if valid else final_error.code,
+                            "attempt": current_attempt,
+                            "error_code": None if valid else final_error.code,
+                            "error_kind": None if valid else error_kind,
+                            "finish_reason": finish_reason,
                             "wall_clock_ms": round((time.monotonic() - started) * 1000, 2),
                             "prompt_tokens": prompt_tokens, "completion_tokens": completion_tokens,
                         })
@@ -361,8 +537,12 @@ class RunLLM:
                         self.after_http_attempt({**self.metrics, **self.usage_summary()})
             raise final_error
         except ProviderError:
+            self._reset_client()
             if track_telemetry:
                 self.validation_telemetry["final_failed_calls"] += 1
+            raise
+        except BaseException:
+            self._reset_client()
             raise
 
     def __call__(self, context: dict) -> dict:

@@ -66,3 +66,25 @@ def test_failed_validation_publishes_no_partial_tasks(cohort, tmp_path, monkeypa
     with pytest.raises(ValueError, match="冻结队列目录之外"):
         exporter.export_blind_tasks(directory, [], "dev", directory / "subdir" / "tasks.jsonl")
     assert not (directory / "subdir").exists()
+
+
+def test_export_blank_csvs_match_tasks_and_isolate_organizer_columns(cohort, tmp_path):
+    import csv
+    directory, rows = cohort
+    output = tmp_path / "assignments" / "dev.jsonl"
+    csv_a = tmp_path / "assignments" / "annotator_A_blank.csv"
+    csv_b = tmp_path / "assignments" / "annotator_B_blank.csv"
+    count = exporter.export_blind_tasks(directory, [], "dev", output, blank_csvs=[csv_a, csv_b])
+    dev_rows = [row for row in rows if row["split"] == "dev"]
+    assert count == len(dev_rows)
+    assert csv_a.read_bytes() == csv_b.read_bytes()
+    with csv_a.open(encoding="utf-8", newline="") as fp:
+        parsed = list(csv.DictReader(fp))
+    assert [row["scenario_id"] for row in parsed] == [row["scenario_id"] for row in dev_rows]
+    assert [row["input_sha256"] for row in parsed] == [row["blind_material_sha256"] for row in dev_rows]
+    assert "same_day_events_on_cutoff" not in parsed[0]
+    assert all(row["expected_decision"] == "" and row["annotator_id"] == "" for row in parsed)
+    # Idempotent rebuild succeeds; writing inside frozen directory fails
+    exporter.export_blind_tasks(directory, [], "dev", output, blank_csvs=[csv_a])
+    with pytest.raises(ValueError, match="冻结队列目录之外"):
+        exporter.export_blind_tasks(directory, [], "dev", output, blank_csvs=[directory / "bad.csv"])

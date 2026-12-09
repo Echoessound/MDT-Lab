@@ -466,3 +466,130 @@ def test_frozen_paired_runs_only_manifest_rows_and_reports_denominators(monkeypa
         main()
     assert error.value.code == 2
     assert selected == []
+
+
+def test_paired_scenario_filter_and_trajectory_error_code_persisted(monkeypatch, tmp_path):
+    import sqlite3
+
+    input_path = tmp_path / "cases.json"
+    cases = seed_cases()
+    input_path.write_text(json.dumps({"cases": [case.model_dump(mode="json") for case in cases]}))
+    _, manifest, all_rows = prepare_cohort(
+        [("research_json", input_path, 3)], trigger_scope="all", dev_ratio=0.3, seed=2026
+    )
+    dev_rows = [row for row in all_rows if row["split"] == "dev"]
+    test_row = next(row for row in all_rows if row["split"] == "test")
+    chosen = dev_rows[0]["scenario_id"]
+
+    frozen_dir = tmp_path / "freeze"
+    publish_cohort(frozen_dir, manifest_files(manifest, all_rows))
+    out_dir = tmp_path / "out_filtered"
+
+    upstream = _smart_llm_transport()
+
+    def handle_a1_network_fail(request):
+        body = json.loads(request.content)
+        user_ctx = json.loads(body["messages"][1]["content"])
+        if len(user_ctx["events"]) == 1 and user_ctx["agent_id"] == "oncology":
+            raise httpx.ConnectError("simulated-network-reset", request=request)
+        return upstream.handle_request(request)
+
+    monkeypatch.setattr(
+        run_llm_benchmark,
+        "RunLLM",
+        lambda cfg, **kwargs: RunLLM(
+            cfg,
+            transport=httpx.MockTransport(handle_a1_network_fail),
+            resolver=_public_resolver,
+            response_format_mode=kwargs.get("response_format_mode"),
+        ),
+    )
+    monkeypatch.setenv("MDT_LLM_API_KEY", "smoke-test-only")
+
+    # Reject a test-split scenario ID when split-filter=dev
+    monkeypatch.setattr(sys, "argv", [
+        "benchmark", "--mode", "paired", "--output-dir", str(out_dir),
+        "--base-url", "https://example.com/v1", "--model", "model", "--sleep-seconds", "0",
+        "--frozen-cohort", str(frozen_dir), "--cohort-input", str(input_path), "--split-filter", "dev",
+        "--scenario-id", test_row["scenario_id"],
+    ])
+    with pytest.raises(SystemExit) as err:
+        main()
+    assert err.value.code == 2
+
+    # Run only the single chosen dev scenario
+    monkeypatch.setattr(sys, "argv", [
+        "benchmark", "--mode", "paired", "--output-dir", str(out_dir),
+        "--base-url", "https://example.com/v1", "--model", "model", "--sleep-seconds", "0",
+        "--frozen-cohort", str(frozen_dir), "--cohort-input", str(input_path), "--split-filter", "dev",
+        "--scenario-id", chosen,
+    ])
+    rc = main()
+    # A1 failed (when A1 has only 1 event), or all succeeded if chosen happened to have 1 event:
+    result = json.loads((out_dir / "llm_paired_results.json").read_text())
+    assert list(result["matrices"]) == [chosen]
+    assert result["dataset"]["scenario_filter"] == [chosen]
+    assert result["dataset"]["selected_scenario_count"] == 1
+
+    # Explicit _llm_trajectory error_code propagation check via LUNG-SYN-001:E002
+    a1_dir = tmp_path / "a1_err_check"
+    monkeypatch.setattr(sys, "argv", [
+        "benchmark", "--mode", "paired", "--source", "seed", "--max-cases", "1", "--triggers", "all",
+        "--scenario-id", "LUNG-SYN-001:v1:E002", "--sleep-seconds", "0",
+        "--base-url", "https://example.com/v1", "--model", "model", "--output-dir", str(a1_dir),
+    ])
+    assert main() == 1
+    with sqlite3.connect(a1_dir / "llm_checkpoint.sqlite3") as db:
+        errs = db.execute("SELECT trajectory, state, error FROM attempts ORDER BY id").fetchall()
+    assert ("A1", "failed", "LLM_NETWORK_ERROR") in errs
+
+
+def test_cli_default_max_tokens_and_transport_retries_validation(monkeypatch, tmp_path):
+    monkeypatch.setenv("MDT_LLM_API_KEY", "smoke-test-only")
+
+    # preflight defaults to 800
+    pre_dir = tmp_path / "preflight"
+    monkeypatch.setattr(sys, "argv", [
+        "benchmark", "--mode", "preflight", "--base-url", "https://example.com/v1",
+        "--model", "model", "--output-dir", str(pre_dir),
+    ])
+    assert main() == 0
+    assert json.loads((pre_dir / "g01_preflight.json").read_text())["max_output_tokens_per_request"] == 800
+
+    # paired defaults to 2000 and records transport_retries when != 1
+    captured_retries = []
+    upstream = _smart_llm_transport()
+    monkeypatch.setattr(
+        run_llm_benchmark,
+        "RunLLM",
+        lambda cfg, **kwargs: (
+            captured_retries.append(kwargs.get("transport_retries"))
+            or RunLLM(
+                cfg,
+                transport=upstream,
+                resolver=_public_resolver,
+                response_format_mode=kwargs.get("response_format_mode"),
+                transport_retries=kwargs.get("transport_retries", 1),
+            )
+        ),
+    )
+    paired_dir = tmp_path / "paired_defaults"
+    monkeypatch.setattr(sys, "argv", [
+        "benchmark", "--mode", "paired", "--source", "seed", "--max-cases", "1", "--triggers", "latest",
+        "--base-url", "https://example.com/v1", "--model", "model", "--sleep-seconds", "0",
+        "--transport-retries", "3", "--output-dir", str(paired_dir),
+    ])
+    assert main() == 0
+    paired = json.loads((paired_dir / "llm_paired_results.json").read_text())
+    assert paired["max_output_tokens_per_request"] == 2000
+    assert paired["transport_retries"] == 3
+    assert all(val == 3 for val in captured_retries)
+
+    for bad_retries in ("0", "5"):
+        monkeypatch.setattr(sys, "argv", [
+            "benchmark", "--mode", "preflight", "--base-url", "https://example.com/v1",
+            "--model", "model", "--transport-retries", bad_retries, "--output-dir", str(tmp_path / f"bad_{bad_retries}"),
+        ])
+        with pytest.raises(SystemExit) as exc:
+            main()
+        assert exc.value.code == 2
