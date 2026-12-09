@@ -101,6 +101,17 @@ def _plurality(opinions: list[dict]) -> str | None:
     return counts[0][0]
 
 
+def _extract_conflict_keys(report: dict) -> list[str]:
+    """Collect conflict dimensions and the fact keys linked by frozen evidence."""
+    conflicts = report.get("unresolved_conflicts", report.get("conflicts", []))
+    fact_keys_by_id = {ref["evidence_id"]: ref["fact_key"] for ref in report.get("evidence_registry", [])}
+    keys = set()
+    for conflict in conflicts:
+        keys.update((conflict.get("fact_key"), conflict.get("dimension")))
+        keys.update(fact_keys_by_id.get(evidence_id) for evidence_id in conflict.get("evidence_ids", []))
+    return sorted(key for key in keys if isinstance(key, str) and key.strip())
+
+
 def _sanitized_config(config: LLMConfigInput, response_format_mode: str) -> dict:
     return {
         "provider": config.provider,
@@ -173,6 +184,8 @@ def _single_llm_b0(source: ResearchCase, frozen: ResearchCase, trigger_id: str, 
     opinion = None
     error_code = None
     llm.attempt_log = []
+    llm.candidate_log = []
+    cand_start = len(llm.candidate_log)
     try:
         result, metadata = llm._request(
             [
@@ -184,6 +197,7 @@ def _single_llm_b0(source: ResearchCase, frozen: ResearchCase, trigger_id: str, 
             validate,
             track_telemetry=True,
             registry=registry,
+            expected_role=role,
         )
         opinion = {**result, "model_info": ModelInfo.model_validate(metadata).model_dump(mode="json")}
     except ProviderError as exc:
@@ -194,6 +208,7 @@ def _single_llm_b0(source: ResearchCase, frozen: ResearchCase, trigger_id: str, 
         llm.close()
 
     wall_ms = round((time.monotonic() - started) * 1000, 2)
+    first_attempt_candidate = llm.candidate_log[cand_start] if cand_start < len(llm.candidate_log) else None
     decision = opinion["decision"] if opinion else None
     report = _model_input_report(context, opinion)
     report.update(initial_opinions=[opinion] if opinion else [], final_decision=decision,
@@ -221,11 +236,14 @@ def _single_llm_b0(source: ResearchCase, frozen: ResearchCase, trigger_id: str, 
         "missing_count": len(context["missing_information"]),
         "model_missing_fields": sorted(opinion["missing_information"]) if opinion else None,
         "unresolved_conflicts": len(conflicts),
+        "cited_evidence_ids": sorted(set(opinion["evidence_ids"])) if opinion else [],
+        "conflict_fact_keys": _extract_conflict_keys(report),
         "wall_clock_ms": wall_ms,
         "temporal_audit_passed": _model_context_matches_source(source, trigger_id, context, opinion),
         "temporal_audit": audit_temporal_boundary(source, report),
         "model_calls": [{"agent_id": role, "phase": "initial", "input": context, "wall_clock_ms": wall_ms,
-                         "error_code": error_code, "http_attempts": llm.attempt_log}],
+                         "error_code": error_code, "http_attempts": llm.attempt_log,
+                         "first_attempt_candidate": first_attempt_candidate}],
         "report": report,
         "validation_telemetry": llm.validation_summary(),
     }
@@ -257,11 +275,13 @@ def _llm_trajectory(
     input_checks = []
     calls = []
     llm.attempt_log = []
+    llm.candidate_log = []
 
     def call_model(context):
         input_checks.append(_model_context_matches_source(audit_source, trigger_id, context))
         started_call = time.monotonic()
         start_index = len(llm.attempt_log)
+        cand_start = len(llm.candidate_log)
         record = {"agent_id": context["agent_id"], "phase": context["phase"], "input": context, "error_code": None}
         try:
             return llm(context)
@@ -269,8 +289,10 @@ def _llm_trajectory(
             record["error_code"] = exc.code
             raise
         finally:
+            first_attempt_candidate = llm.candidate_log[cand_start] if cand_start < len(llm.candidate_log) else None
             record.update(wall_clock_ms=round((time.monotonic() - started_call) * 1000, 2),
-                          http_attempts=llm.attempt_log[start_index:])
+                          http_attempts=llm.attempt_log[start_index:],
+                          first_attempt_candidate=first_attempt_candidate)
             calls.append(record)
 
     call_model.metrics = llm.metrics
@@ -308,6 +330,9 @@ def _llm_trajectory(
         "model_missing_fields": (sorted({field for op in report["final_opinions"] for field in op["missing_information"]})
                                  if report["final_opinions"] else None),
         "unresolved_conflicts": len(report["unresolved_conflicts"]),
+        "cited_evidence_ids": sorted({evidence_id for opinion in report["final_opinions"]
+                                      for evidence_id in opinion["evidence_ids"]}),
+        "conflict_fact_keys": _extract_conflict_keys(report),
         "wall_clock_ms": wall_ms,
         "temporal_audit_passed": audit["passed"] and bool(input_checks) and all(input_checks),
         "temporal_audit": audit,

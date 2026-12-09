@@ -51,6 +51,7 @@ def build_repro_pack(
     frozen_cohort: Path | None = None,
     cohort_inputs: list[Path] | None = None,
     llm_archive: Path | None = None,
+    include_evidence_ablation: bool = False,
 ) -> dict:
     if llm_archive is not None:
         if annotations_path is None:
@@ -58,8 +59,13 @@ def build_repro_pack(
         if (freeze_only or split_filter != "all"
                 or any(arg is not None for arg in (sources, trigger_scope, dev_ratio, split_seed, case_family_map))):
             raise ValueError("--llm-archive 使用归档中的方法、队列和截点范围，不能重新选择来源或划分。")
-        return score_llm_archive(llm_archive, annotations_path, output_dir,
-                                 frozen_cohort=frozen_cohort, cohort_inputs=cohort_inputs)
+        return score_llm_archive(
+            llm_archive, annotations_path, output_dir,
+            frozen_cohort=frozen_cohort, cohort_inputs=cohort_inputs,
+            include_evidence_ablation=include_evidence_ablation,
+        )
+    if include_evidence_ablation:
+        raise ValueError("--include-evidence-ablation 需要 --llm-archive。")
     if split_filter not in {"all", "dev", "test"}:
         raise ValueError("split_filter 仅支持 all / dev / test。")
     if freeze_only and (annotations_path or split_filter != "all" or frozen_cohort):
@@ -256,6 +262,7 @@ def main() -> int:
     parser.add_argument("--annotations", type=Path, help="可选：独立盲标 JSON 或仲裁 adjudication.jsonl 文件")
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--llm-archive", type=Path, help="读取 llm_paired_results.json 与 --annotations 离线评分")
+    parser.add_argument("--include-evidence-ablation", action="store_true", help="从归档的脱敏首轮候选离线计算 A5")
     args = parser.parse_args()
 
     try:
@@ -269,6 +276,7 @@ def main() -> int:
             dev_ratio=args.dev_ratio, split_seed=args.split_seed, annotations_path=args.annotations,
             split_filter=args.split_filter, freeze_only=args.freeze_only, case_family_map=family_map,
             frozen_cohort=args.frozen_cohort, cohort_inputs=args.cohort_input, llm_archive=args.llm_archive,
+            include_evidence_ablation=args.include_evidence_ablation,
         )
     except APIError as exc:
         parser.exit(2, f"{exc.code}: {exc.message}\n")

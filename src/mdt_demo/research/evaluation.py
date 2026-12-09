@@ -26,6 +26,7 @@ from .schemas import ResearchCase, Role
 from .workflow_designer import evaluate_ablation_matrix, infer_semantic_completeness
 
 METHOD_ORDER = ("B0", "B1", "B2", "B3", "A1", "A2", "A3", "A4")
+EXTENDED_METHOD_ORDER = (*METHOD_ORDER, "A5")
 THREE_CLASSES = ("READY_FOR_REVIEW", "NEED_MORE_INFORMATION", "DEFER_DECISION")
 PRED_CLASSES = ("READY_FOR_REVIEW", "NEED_MORE_INFORMATION", "DEFER_DECISION", "NO_OUTPUT")
 
@@ -440,6 +441,12 @@ def _build_paired_statistics(
             lambda r: (r["b3_decision"] != r["b0_decision"], 1),
         ),
     ]
+    if any("a5_decision" in record for record in paired_records):
+        contrasts.append(contrast(
+            "A5", "B3 证据校验 vs A5 关闭证据校验", "关闭证据校验后的标签差异率",
+            "分母为可用首轮候选重放的配对截点，分子为 B3 与 A5 最终流程标签不同的截点。",
+            lambda r: (r["b3_decision"] != r["a5_decision"], 1),
+        ))
     sample_note = (
         f"共 {family_count} 个病例族、{len(paired_records)} 个截点。各指标按可评病例族整体重抽样，"
         "少于两个可评病例族时仅提供点估计。McNemar 检验比较对独立参考标签的判断正确性，"
@@ -464,6 +471,7 @@ def evaluate_library(
     annotations: dict[str, dict] | None = None,
     matrices: dict[str, dict] | None = None,
     case_family_map: dict[str, str] | None = None,
+    evidence_ablation_decisions: dict[str, Decision | None] | None = None,
 ) -> dict:
     """Score stored matrix readouts, or run the deterministic suite when no archive is supplied."""
     if trigger_scope not in {"all", "latest", "archived"} or (trigger_scope == "archived" and not matrices):
@@ -536,7 +544,7 @@ def evaluate_library(
                                    or a1_m["missing_count"] != b3_m["missing_count"])
             if memory_impacted:
                 memory_impact_count += 1
-            paired_records.append({
+            paired_record = {
                 "scenario_id": scenario_id,
                 "case_family_id": family_id,
                 "b3_calls": b3_m["agent_calls"] if b3_m else None,
@@ -544,7 +552,10 @@ def evaluate_library(
                 **{f"{mid.lower()}_decision": m["final_decision"] for mid, m in methods_by_id.items()},
                 "memory_impacted": memory_impacted,
                 "expected_decision": ann["expected_decision"] if ann else None,
-            })
+            }
+            if evidence_ablation_decisions is not None and scenario_id in evidence_ablation_decisions:
+                paired_record["a5_decision"] = evidence_ablation_decisions[scenario_id]
+            paired_records.append(paired_record)
 
             scenarios_meta.append({
                 "scenario_id": scenario_id,

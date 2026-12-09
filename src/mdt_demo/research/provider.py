@@ -3,6 +3,7 @@
 from copy import deepcopy
 import ipaddress
 import json
+import re
 import time
 from typing import Callable, Literal
 from urllib.parse import urlsplit
@@ -82,29 +83,109 @@ def sanitized_finish_reason(value: object) -> str | None:
     return "other"
 
 
+_TRANSPORT_ERRORS = (
+    (httpx.ConnectTimeout, "connect_timeout"),
+    (httpx.ReadTimeout, "read_timeout"),
+    (httpx.WriteTimeout, "write_timeout"),
+    (httpx.PoolTimeout, "pool_timeout"),
+    (httpx.TimeoutException, "timeout"),
+    (httpx.ConnectError, "connect_error"),
+    (httpx.RemoteProtocolError, "remote_protocol_error"),
+    (httpx.LocalProtocolError, "local_protocol_error"),
+    (httpx.ReadError, "read_error"),
+    (httpx.WriteError, "write_error"),
+    (httpx.CloseError, "close_error"),
+    (httpx.ProxyError, "proxy_error"),
+    (httpx.NetworkError, "network_error"),
+    (httpx.ProtocolError, "protocol_error"),
+    (httpx.TransportError, "transport_error"),
+)
+
+
 def classify_transport_error(exc: BaseException) -> str:
     """Return a sanitized enum label for an httpx transport error without reading exc strings."""
-    mapping = (
-        (httpx.ConnectTimeout, "connect_timeout"),
-        (httpx.ReadTimeout, "read_timeout"),
-        (httpx.WriteTimeout, "write_timeout"),
-        (httpx.PoolTimeout, "pool_timeout"),
-        (httpx.TimeoutException, "timeout"),
-        (httpx.ConnectError, "connect_error"),
-        (httpx.RemoteProtocolError, "remote_protocol_error"),
-        (httpx.LocalProtocolError, "local_protocol_error"),
-        (httpx.ReadError, "read_error"),
-        (httpx.WriteError, "write_error"),
-        (httpx.CloseError, "close_error"),
-        (httpx.ProxyError, "proxy_error"),
-        (httpx.NetworkError, "network_error"),
-        (httpx.ProtocolError, "protocol_error"),
-        (httpx.TransportError, "transport_error"),
-    )
-    for exc_type, label in mapping:
+    for exc_type, label in _TRANSPORT_ERRORS:
         if isinstance(exc, exc_type):
             return label
     return "http_error"
+
+
+_EVIDENCE_FAILURES = {"invalid_role_or_evidence", "unsupported_claim"}
+_CANDIDATE_ERROR_KINDS = _EVIDENCE_FAILURES | {label for _, label in _TRANSPORT_ERRORS} | {
+    "http_error", "http_auth_error", "http_rate_limit", "http_server_error",
+    "http_thinking_rejected", "http_request_rejected", "invalid_envelope",
+    "malformed_choices", "model_refused", "output_truncated", "content_filtered",
+    "incomplete_finish_reason", "invalid_json", "schema_validation_error", "invalid_output",
+}
+_EVIDENCE_ID = re.compile(r"[A-Za-z0-9_.:-]{1,120}")
+_FACT_KEY = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,79}")
+_MISSING_TOKEN = re.compile(r"[A-Za-z0-9_.:-]{1,80}")
+_CANDIDATE_LIST_LIMIT = 80
+
+
+def _claim_matches_registry(claim: dict, registry: dict[str, dict]) -> bool:
+    evidence_id = claim.get("evidence_id")
+    source = registry.get(evidence_id) if isinstance(evidence_id, str) else None
+    return (source is not None and "fact_key" in source and "value" in source and "value" in claim
+            and claim.get("fact_key") == source["fact_key"]
+            and type(claim["value"]) is type(source["value"]) and claim["value"] == source["value"])
+
+
+def _candidate_tokens(value: object, pattern: re.Pattern[str]) -> list[str]:
+    if not isinstance(value, list):
+        return []
+    return [token for token in value[:_CANDIDATE_LIST_LIMIT]
+            if isinstance(token, str) and pattern.fullmatch(token)]
+
+
+def _build_sanitized_candidate(raw: object, registry: dict[str, dict] | None, expected_role: str | None,
+                               *, error_kind: str | None, finish_reason: str | None) -> dict:
+    """Project the first attempt onto bounded identifiers, counts, and closed enums."""
+    fields = raw if isinstance(raw, dict) else {}
+    sources = registry if registry is not None else {}
+    agent_id = fields.get("agent_id")
+    agent_id_matched = isinstance(agent_id, str) and (expected_role is None or agent_id == expected_role)
+    schema_valid = error_kind is None or (isinstance(error_kind, str) and error_kind in _EVIDENCE_FAILURES)
+    decision = fields.get("decision")
+    confidence = fields.get("confidence")
+    evidence_ids = _candidate_tokens(fields.get("evidence_ids"), _EVIDENCE_ID)
+    valid_evidence_ids = [evidence_id for evidence_id in evidence_ids if evidence_id in sources]
+    invalid_evidence_ids = [evidence_id for evidence_id in evidence_ids if evidence_id not in sources]
+    raw_claims = fields.get("claims")
+    claims = raw_claims if isinstance(raw_claims, list) else []
+    valid_claim_count = 0
+    unsupported_claim_keys = []
+    for claim in claims:
+        if isinstance(claim, dict) and _claim_matches_registry(claim, sources):
+            valid_claim_count += 1
+        elif len(unsupported_claim_keys) < _CANDIDATE_LIST_LIMIT:
+            if isinstance(claim, dict):
+                fact_key = claim.get("fact_key")
+                unsupported_claim_keys.append(
+                    fact_key if isinstance(fact_key, str) and _FACT_KEY.fullmatch(fact_key)
+                    else "<invalid_fact_key>"
+                )
+            else:
+                unsupported_claim_keys.append("<invalid_claim>")
+    return {
+        "schema_valid": schema_valid,
+        "evidence_valid": (error_kind is None and schema_valid and agent_id_matched
+                           and not invalid_evidence_ids and not unsupported_claim_keys),
+        "agent_id_matched": agent_id_matched,
+        "decision": decision if isinstance(decision, str) and decision in {
+            "READY_FOR_REVIEW", "NEED_MORE_INFORMATION", "DEFER_DECISION",
+        } else None,
+        "confidence": confidence if isinstance(confidence, str) and confidence in {"low", "medium", "high"} else None,
+        "evidence_ids": evidence_ids,
+        "valid_evidence_ids": valid_evidence_ids,
+        "invalid_evidence_ids": invalid_evidence_ids,
+        "candidate_claim_count": len(claims),
+        "valid_claim_count": valid_claim_count,
+        "unsupported_claim_keys": unsupported_claim_keys,
+        "missing_information": _candidate_tokens(fields.get("missing_information"), _MISSING_TOKEN),
+        "error_kind": error_kind if isinstance(error_kind, str) and error_kind in _CANDIDATE_ERROR_KINDS else None,
+        "finish_reason": sanitized_finish_reason(finish_reason),
+    }
 
 
 class _OutputValidationError(ValueError):
@@ -138,6 +219,7 @@ class RunLLM:
         self.last_reasoning: str | None = None
         # Only benchmark runs opt into per-attempt audit records.
         self.attempt_log: list[dict] | None = None
+        self.candidate_log: list[dict] | None = None
         if response_format_mode is None:
             response_format_mode = default_response_format(config)
         if response_format_mode not in {"json_schema", "json_object"}:
@@ -229,13 +311,7 @@ class RunLLM:
         if isinstance(raw_claims, list):
             for claim in raw_claims:
                 self.validation_telemetry["first_attempt_candidate_claims"] += 1
-                if not isinstance(claim, dict):
-                    continue
-                eid = claim.get("evidence_id")
-                source = registry.get(eid) if isinstance(eid, str) else None
-                if (source is not None and claim.get("fact_key") == source["fact_key"]
-                        and type(claim.get("value")) is type(source["value"])
-                        and claim.get("value") == source["value"]):
+                if isinstance(claim, dict) and _claim_matches_registry(claim, registry):
                     self.validation_telemetry["first_attempt_valid_claims"] += 1
 
     def _usage(self, usage: dict | None) -> tuple[int | None, int | None]:
@@ -257,10 +333,12 @@ class RunLLM:
         return prompt, completion
 
     def _request(self, messages: list[dict], schema: dict, name: str, validate: Callable,
-                 *, track_telemetry: bool = False, registry: dict[str, dict] | None = None) -> tuple[dict, dict]:
+                 *, track_telemetry: bool = False, registry: dict[str, dict] | None = None,
+                 expected_role: str | None = None) -> tuple[dict, dict]:
         config = self._config
         validate_destination(config.base_url, self._resolver)
-        if not config.api_key or not config.api_key.get_secret_value():
+        api_key = config.api_key.get_secret_value() if config.api_key else ""
+        if not api_key:
             raise ProviderError("LLM_NOT_CONFIGURED", "请先在模型设置中配置服务端密钥。", 409)
         local_prompt_tokens = 0
         local_completion_tokens = 0
@@ -344,10 +422,11 @@ class RunLLM:
                 prompt_tokens = completion_tokens = None
                 error_kind: str | None = None
                 finish_reason = None
+                attempt_raw: object = None
                 try:
                     response = self._get_client().post(
                         config.base_url + "/chat/completions", json=payload,
-                        headers={"Authorization": "Bearer " + config.api_key.get_secret_value()},
+                        headers={"Authorization": "Bearer " + api_key},
                         timeout=request_timeout,
                     )
                     if response.status_code != 200:
@@ -440,6 +519,7 @@ class RunLLM:
                             raw = json.loads(content)
                         except json.JSONDecodeError:
                             raise _OutputValidationError("invalid_json") from None
+                        attempt_raw = raw
                         if track_telemetry and attempt_index == 0 and registry is not None:
                             self._record_first_attempt_candidates(raw, registry)
                         result = validate(raw)
@@ -455,7 +535,7 @@ class RunLLM:
                         else:
                             error_kind = "invalid_output"
                         if track_telemetry and attempt_index == 0:
-                            if error_kind in {"invalid_role_or_evidence", "unsupported_claim"}:
+                            if error_kind in _EVIDENCE_FAILURES:
                                 self.validation_telemetry["first_attempt_evidence_failures"] += 1
                             else:
                                 self.validation_telemetry["first_attempt_schema_failures"] += 1
@@ -524,6 +604,16 @@ class RunLLM:
                         continue
                     break
                 finally:
+                    if self.candidate_log is not None and track_telemetry and current_attempt == 1:
+                        candidate = _build_sanitized_candidate(
+                            attempt_raw, registry, expected_role,
+                            error_kind=None if valid else error_kind, finish_reason=finish_reason,
+                        )
+                        # Identifier-shaped model fields can still contain an echoed credential.
+                        for field in ("evidence_ids", "valid_evidence_ids", "invalid_evidence_ids",
+                                      "unsupported_claim_keys", "missing_information"):
+                            candidate[field] = [token for token in candidate[field] if api_key not in token]
+                        self.candidate_log.append(candidate)
                     if self.attempt_log is not None:
                         self.attempt_log.append({
                             "attempt": current_attempt,
@@ -563,7 +653,7 @@ class RunLLM:
             [{"role": "system", "content": SYSTEM_PROMPT},
              {"role": "user", "content": json.dumps(context, ensure_ascii=False, allow_nan=False)}],
             AgentOutput.model_json_schema(), "mdt_process_opinion", validate,
-            track_telemetry=True, registry=registry,
+            track_telemetry=True, registry=registry, expected_role=context["agent_id"],
         )
         return {**result, "model_info": metadata}
 
