@@ -1,40 +1,41 @@
 # Latest Antigravity Architect Review Verdict
 
-- **Reviewed At**: `2026-12-10T06:17:36+08:00`
-- **Work Package**: `WP-1` — Sanitized first-attempt candidate telemetry & offline A5 evidence-check ablation
+- **Reviewed At**: `2026-12-16T00:11:23+08:00`
+- **Work Package**: `WP-2` — Complete Plan §6.3 metrics, expected_conflicts scoring, and stratified LaTeX/eval tables
 - **Verdict**: `READY_FOR_REVIEW`
-- **Commit SHA**: `438fe77`
+- **Commit SHA**: `81de59e`
 
-# Architect Review Verdict: `WP-1` (`READY_FOR_REVIEW`)
+# Architect Review Verdict: `WP-2` (`READY_FOR_REVIEW`)
 
 ## 1. Decision Summary
-- **Active Work Package**: `WP-1` — *Sanitized first-attempt candidate telemetry & offline A5 evidence-check ablation* (Attempt `1/2`, Codex exit code `0`)
+- **Active Work Package**: `WP-2` — *Complete Plan §6.3 metrics, `expected_conflicts` scoring, and stratified LaTeX/eval tables* (Attempt `1/2`, Codex exit code `0`)
 - **Verdict**: **`READY_FOR_REVIEW`** (0 `BLOCK`, 0 `P0`, 0 `P1`; all offline backend, targeted, repro, and frontend checks passed)
-- **Next Work Package**: **`WP-2`** — *Complete Plan §6.3 metrics, `expected_conflicts` scoring, and stratified LaTeX/eval tables*
+- **Next Work Package**: **`WP-3`** — *Multi-archive batch merging, full 9-file §6.4 pack, interleaving, rule-hints ablation & role config*
 
 ## 2. Verification & Parallel Review Synthesis
 
 | Gate / Reviewer | Status | Observed Evidence |
 | --- | --- | --- |
-| Offline Full Pytest | **PASS** | `-k "not test_api_starts_reuses_and_reopens_local_mongodb"`: **349 passed, 17 skipped, 1 deselected** |
-| WP-1 Targeted Pytest | **PASS** | **78 passed** (`tests/test_evidence_ablation.py`, `test_research_provider.py`, `test_g01_readiness.py`, `test_offline_llm_repro_pack.py`, `test_evaluation_statistics.py`) |
-| ACRIN Dev Repro Script | **PASS** | `outputs/experiments/acrin_unseen_dev_mock_v1/reproduce.py` exited `0` (43 case families, 549 dev cutoffs, 4,392 paired rows; byte-for-byte SHA-256 preserved) |
-| Frontend Check | **PASS** | `npm --prefix frontend run check` exited `0`: `tsc --noEmit` passed, `check-ui-standards.mjs` 0 violations, `vitest` 6 files / 34 tests passed |
-| Code & Contract Reviewer | **PASS** (`1` P2) | Verified sanitized attempt-1 capture (`current_attempt == 1` in `finally`), call alignment in `B0`/`_llm_trajectory`, frozen 8-method `METHOD_ORDER` / 33-col `scores.csv`, conditional `B3_vs_A5`, and 4-file `--llm-archive` layout. Non-blocking P2 at [archived_scoring.py](file:///Users/echo/真正的代码库/毕业论文/mdt-demo/src/mdt_demo/research/archived_scoring.py#L88) (`(report.get("routing") or {}).get("selected_agents")` defensive handling). |
-| Safety Audit Reviewer | **PASS** (`0` findings) | Verified strict `freeze_context` cutoff and `unplaced_records=[]` isolation, intact DICOM `0x0010` stripping, zero free-text/secret/HTTP-body leakage in `candidate_log`, `dev`-only guard on `include_evidence_ablation`, and clean `outputs/experiments/*` + `SHA256SUMS`. |
-| Statistical & Thesis Reviewer | **PASS** (`2` P2) | Verified §6.1–§6.4 & G01–G07 alignment, `case_family_id` cluster bootstrap / `repeated_family` McNemar gating on `B3_vs_A5`, and explicit denominator/replay limitation reporting in `provenance["evidence_ablation"]`. Non-blocking P2s: optional extra assertions for `split_filter == "test"` rejection and multi-family `B3_vs_A5` clustering in [test_evidence_ablation.py](file:///Users/echo/真正的代码库/毕业论文/mdt-demo/tests/test_evidence_ablation.py#L187-L245), and `EXTENDED_METHOD_ORDER` awaiting downstream opt-in consumer. |
+| Offline Full Pytest | **PASS** | `-k 'not test_api_starts_reuses_and_reopens_local_mongodb'`: **361 passed, 17 skipped, 1 deselected** in 22.30s |
+| WP-2 Targeted Pytest | **PASS** | `test_evaluation_statistics.py`, `test_llm_archive_evaluation.py`, `test_offline_llm_repro_pack.py`: **25 passed** in 1.60s |
+| ACRIN Dev Repro Script | **PASS** | `outputs/experiments/acrin_unseen_dev_mock_v1/reproduce.py` exited `0` (43 families, 549 dev cutoffs, 4,392 paired rows; SHA-256 verified for `paired_results.csv` and `summary.json`) |
+| Frontend Check | **PASS** | `npm --prefix /Users/echo/真正的代码库/毕业论文/mdt-demo/frontend run check` exited `0`: `tsc --noEmit` passed, `check-ui-standards.mjs` 0 violations, `vitest` 6 files / 34 tests passed |
+| Code & Contract Reviewer | **PASS** (`0` findings) | Verified `BlindAnnotationInput.expected_conflicts` backward compatibility (`None` default vs explicit `[]`), immutable 8-method `METHOD_ORDER`, 33-col `_build_scores_csv`, 13-col `_build_error_analysis_csv`, `protocol_version` (`"mdt-library-eval-v3"` / `"mock-matrix-v2"`), 4-file `export_paper_artifacts` / `--llm-archive` compatibility, shared helper extraction (`conflict_fact_keys`, `conflict_evidence_pairs`, `_SetEvalCounts`, `_EvaluationBucket`, `_ConflictReadout`), and UI guardrails (74 targeted tests). |
+| Temporal & Clinical Safety Auditor | **PASS** (`0` findings) | Verified strict `freeze_context` cutoff and `unplaced_records=[]` isolation, intact DICOM `0x0010` PII stripping in `media_store.py`, zero free-text/secret leakage in `validation_telemetry` / summaries / CSVs / LaTeX tables, zero `test` holdout evaluation (`test_scenarios_evaluated: 0`), and all 9 `SHA256SUMS` manifests intact (103 safety/eval tests passed). |
+| Statistical & Thesis Reviewer | **PASS** (`2` P2) | Verified Plan §6.1–§6.4 & G01–G07 rigor: `case_family_id` cluster bootstrap CIs & McNemar guards, planned vs evaluable denominators (`NO_OUTPUT`, `failure_rate`, `no_output_rate`), unknown usage rates, temporal coverage/leak rates, `expected_conflicts` empty-set (`None` on `0/0` + `exact_match_rate`) and Chinese/biomarker/undirected-pair normalization, and stratified tables. Non-blocking P2s: (1) [evaluation.py](file:///Users/echo/真正的代码库/毕业论文/mdt-demo/src/mdt_demo/research/evaluation.py#L400-L401) `_ConflictReadout.mismatch` vs `_summarize_reference_sets` on unexpected pairs when `expected_conflicts=[]`; (2) [llm_benchmark.py](file:///Users/echo/真正的代码库/毕业论文/mdt-demo/src/mdt_demo/research/llm_benchmark.py#L216-L342) omitting top-level `initial_conflicts` / `conflict_evidence_pairs` (covered via `report` fallback). |
 
-## 3. Transition to `WP-2`
-Based on [BOARD.json](file:///Users/echo/真正的代码库/毕业论文/mdt-demo/docs/autopilot/BOARD.json) and [毕业设计现状、目标与实施计划.md](file:///Users/echo/真正的代码库/毕业论文/毕业设计现状、目标与实施计划.md) §6.3, `WP-2` is the next `queued` work package. Cross-checking current code revealed three key design constraints incorporated directly into the `WP-2` Codex brief:
-1. [outputs/experiments/acrin_unseen_dev_mock_v1/reproduce.py](file:///Users/echo/真正的代码库/毕业论文/mdt-demo/outputs/experiments/acrin_unseen_dev_mock_v1/reproduce.py#L74-L121) verifies `paired_results.csv` and `summary.json` byte-for-byte, requiring `METHOD_ORDER`, `_build_scores_csv`'s 33 columns, `evaluate_library`'s `"protocol_version": "mdt-library-eval-v3"`, and `evaluate_ablation_matrix`'s `"protocol_version": "mock-matrix-v2"` to stay frozen.
-2. [experiments.py](file:///Users/echo/真正的代码库/毕业论文/mdt-demo/src/mdt_demo/research/experiments.py#L177) currently drops `"expected_conflicts"` in `ignored_extra`, and [evaluation.py](file:///Users/echo/真正的代码库/毕业论文/mdt-demo/src/mdt_demo/research/evaluation.py#L38-L50) omits `expected_conflicts` from `BlindAnnotationInput` (defaulting it to `None` avoids penalizing legacy annotations that never collected conflicts while enabling rigorous P/R/F1 + undirected-pair + empty-set scoring whenever `expected_conflicts` is provided).
-3. Mock trajectories in [engine.py](file:///Users/echo/真正的代码库/毕业论文/mdt-demo/src/mdt_demo/research/engine.py#L306-L327) and [workflow_designer.py](file:///Users/echo/真正的代码库/毕业论文/mdt-demo/src/mdt_demo/research/workflow_designer.py#L486-L505) need parity fields (`cited_evidence_ids`, `initial_conflicts`, `conflict_fact_keys`, `conflict_evidence_pairs`) so `evaluate_library` can score key-evidence recall, conflict detection, and discussion conflict resolution uniformly across both Mock and LLM matrices alongside the remaining §6.3 metrics and stratified evaluation/LaTeX tables.
-
+## 3. Transition to `WP-3`
+Per [BOARD.json](file:///Users/echo/真正的代码库/毕业论文/mdt-demo/docs/autopilot/BOARD.json) and [毕业设计现状、目标与实施计划.md](file:///Users/echo/真正的代码库/毕业论文/毕业设计现状、目标与实施计划.md) (§1 line 49, §5 `S6`, §6.2, §6.4), `WP-3` is the next `queued` work package. Code inspection of the `WP-3` target files highlighted five critical invariants built into the `WP-3` brief:
+1. Existing tests in [test_offline_llm_repro_pack.py](file:///Users/echo/真正的代码库/毕业论文/mdt-demo/tests/test_offline_llm_repro_pack.py#L61) and [test_evidence_ablation.py](file:///Users/echo/真正的代码库/毕业论文/mdt-demo/tests/test_evidence_ablation.py#L206) require `--llm-archive` to keep emitting the 4-file layout by default, so the full 9-file §6.4 pack must be gated behind an explicit `--full-repro-pack` / `full_repro_pack=True` opt-in.
+2. Multi-archive merging in [archived_scoring.py](file:///Users/echo/真正的代码库/毕业论文/mdt-demo/src/mdt_demo/research/archived_scoring.py) must allow compatible split batches like `acrin_unseen_dev_deepseek_pilot_v1` + `acrin_unseen_dev_deepseek_calibration_v1` (which match on `execution_source`, `split_filter`, `model`, `prompt_version`, `response_format_mode`, `thinking_mode`, `temperature`, `max_output_tokens_per_request`, `repeat_index`) while strictly rejecting duplicate `scenario_id`s, mixed `dev`/`test` splits, mismatched models/settings, or `test` holdouts under `--include-evidence-ablation`.
+3. Method interleaving (`--interleave`) must use a deterministic `hashlib.sha256`-seeded order per `(seed, repeat_index, scenario_id)` rather than Python's randomized `hash()`, preserving `llm_checkpoint.py` resume compatibility and canonical `methods` ordering.
+4. Rule-hints ablation (`--rule-hints off`) belongs in [llm_benchmark.py](file:///Users/echo/真正的代码库/毕业论文/mdt-demo/src/mdt_demo/research/llm_benchmark.py) (withholding `required_fields`, `required_evidence_ids`, `missing_information` from the model prompt payload and `model_calls[*]["input"]`) so `engine.py`'s safety gate and existing callers stay untouched.
+5. Heterogeneous role overrides (`--role-config`) must forbid raw `api_key` values in config JSON (reading keys via `api_key_env`), validate every role with `LLMConfigInput`, and share unified `attempt_log`/`candidate_log` and trajectory-wide checkpoint meter updates via a `RoleLLMDispatcher` wrapper.
 
 ## Blocking Issues
 - None
 
 ## Recommendations
-- In WP-3 (when archived_scoring.py is in target_files), harden archived_scoring.py:88 from report.get("routing", {}).get("selected_agents") to (report.get("routing") or {}).get("selected_agents") so malformed archives with explicit routing=None return missing_archived_call_context instead of raising AttributeError.
-- In a follow-up test pass or WP-3, consider adding explicit assertions in tests/test_evidence_ablation.py for score_llm_archive(..., include_evidence_ablation=True) rejecting split_filter=="test" with ValueError and multi-family B3_vs_A5 cluster bootstrap CI aggregation.
-- Keep EXTENDED_METHOD_ORDER in evaluation.py unused by default 8-method METHOD_ORDER until an explicit opt-in extended method summary table is wired without altering frozen 8-method CSV/JSON outputs.
+- In WP-3 (`llm_benchmark.py`), emit `initial_conflicts`, `initial_conflict_fact_keys`, `conflict_evidence_pairs`, and `initial_conflict_evidence_pairs` at the top level of `_single_llm_b0` and `_llm_trajectory` to achieve full trajectory parity with `engine.py` and `workflow_designer.py` (resolving the Statistical Reviewer's P2 note).
+- In WP-3 (`archived_scoring.py:88`), harden `report.get("routing", {}).get("selected_agents")` to `(report.get("routing") or {}).get("selected_agents")` and add test assertions for `split_filter == "test"` rejection and multi-family `B3_vs_A5` cluster bootstrap CIs.
+- In a future cleanup pass on `src/mdt_demo/research/evaluation.py:400-401`, align `_ConflictReadout.mismatch` pair comparison with `_summarize_reference_sets` (`bool(self.reference_pairs) or not self.reference_facts`) so archives emitting unexpected `conflict_evidence_pairs` on explicit `expected_conflicts=[]` also flag `conflict_mismatch`.
