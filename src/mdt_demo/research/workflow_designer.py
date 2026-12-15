@@ -15,6 +15,8 @@ from .consensus_metrics import compute_specialist_utilities
 from .engine import (
     REQUIRED,
     ROUTES,
+    conflict_evidence_pairs,
+    conflict_fact_keys,
     current_fact_records,
     current_fact_values,
     execute,
@@ -491,6 +493,9 @@ def _mock_trajectory(case: ResearchCase, trigger_id: str, method_id: str, *,
     successful_calls = len(report["initial_opinions"]) + sum(
         record["after"] is not None for record in report["discussion_records"]
     )
+    registry = report["evidence_registry"]
+    initial_conflicts = report["conflicts"]
+    unresolved_conflicts = report["unresolved_conflicts"]
     return {
         "trajectory_id": method_id,
         "input_case_version": case.version, "input_trigger_event_id": trigger_id,
@@ -501,7 +506,13 @@ def _mock_trajectory(case: ResearchCase, trigger_id: str, method_id: str, *,
         "failed_calls": report["metrics"]["agent_calls"] - successful_calls,
         "pre_gate_decision": _plurality(report["final_opinions"]), "final_decision": report["final_decision"],
         "missing_count": len(report["safety"]["missing_information"]),
-        "unresolved_conflicts": len(report["unresolved_conflicts"]),
+        "unresolved_conflicts": len(unresolved_conflicts),
+        "cited_evidence_ids": sorted({eid for opinion in report["final_opinions"] for eid in opinion["evidence_ids"]}),
+        "initial_conflicts": len(initial_conflicts),
+        "conflict_fact_keys": conflict_fact_keys(unresolved_conflicts, registry),
+        "initial_conflict_fact_keys": conflict_fact_keys(initial_conflicts, registry),
+        "conflict_evidence_pairs": conflict_evidence_pairs(unresolved_conflicts),
+        "initial_conflict_evidence_pairs": conflict_evidence_pairs(initial_conflicts),
     }
 
 

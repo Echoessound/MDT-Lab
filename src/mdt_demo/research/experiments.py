@@ -174,7 +174,7 @@ def parse_annotations_text(text: str, *, jsonl: bool) -> dict[str, dict]:
     annotations = {}
     ignored_extra = {
         "scenario_id", "updated_at", "created_at", "protocol_version",
-        "expected_conflicts", "resolved_from_annotators", "source_disagreement_types",
+        "resolved_from_annotators", "source_disagreement_types",
         "reference_source", "adjudicator_id", "adjudication_rationale",
     }
     for index, (key, item) in enumerate(entries, 1):
@@ -268,6 +268,11 @@ def export_paper_artifacts(output_dir: Path, evaluation: dict, provenance: dict 
         "memory_impact_scenarios": evaluation["memory_impact_scenarios"],
         "methods": evaluation["methods"],
         "paired_statistics": evaluation["paired_statistics"],
+        **{
+            key: evaluation[key]
+            for key in ("stratified_evaluation", "stratified_latex_tables", "conflict_scoring_rules")
+            if key in evaluation
+        },
         "error_analysis_count": len(evaluation.get("error_analysis", [])),
     }
     _atomic_write_text(

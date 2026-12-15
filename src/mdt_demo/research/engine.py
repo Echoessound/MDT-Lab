@@ -248,6 +248,25 @@ def detect_conflicts(opinions: list[dict], source: list[dict], *,
     return [Conflict.model_validate(item).model_dump(mode="json") for item in result]
 
 
+def conflict_fact_keys(conflicts: list[dict], evidence_registry: list[dict]) -> list[str]:
+    """Collect the fact keys and dimensions identified by structured conflicts."""
+    fact_key_by_id = {item.get("evidence_id"): item.get("fact_key") for item in evidence_registry}
+    keys = set()
+    for conflict in conflicts:
+        keys.update((conflict.get("fact_key"), conflict.get("dimension")))
+        keys.update(fact_key_by_id.get(evidence_id) for evidence_id in conflict.get("evidence_ids", []))
+    return sorted(key for key in keys if isinstance(key, str) and key.strip())
+
+
+def conflict_evidence_pairs(conflicts: list[dict]) -> list[str]:
+    """Collect unique undirected evidence pairs within each conflict."""
+    pairs = set()
+    for conflict in conflicts:
+        evidence_ids = {eid for eid in conflict.get("evidence_ids", []) if isinstance(eid, str) and eid}
+        pairs.update(f"{left}|{right}" for left, right in combinations(sorted(evidence_ids), 2))
+    return sorted(pairs)
+
+
 def _verified_references(output: AgentOutput, role: str, registry: list[dict]) -> list[dict]:
     index = {item["evidence_id"]: item for item in registry}
     if output.agent_id != role or not set(output.evidence_ids) <= set(index):
@@ -318,12 +337,18 @@ def single_mock_review(frozen: ResearchCase) -> dict:
         ModelInfo.model_validate(model_info)
     except (ValidationError, WorkflowError):
         opinion = None
+    fact_keys = conflict_fact_keys(conflicts, context["evidence_registry"])
+    evidence_pairs = conflict_evidence_pairs(conflicts)
     return {
         "selected_agents": [role], "agent_calls": 1, "discussion_rounds": 0,
         "valid_opinions": int(opinion is not None), "failed_calls": int(opinion is None),
         "pre_gate_decision": opinion.decision if opinion else None,
         "final_decision": opinion.decision if opinion else None,
         "missing_count": len(context["missing_information"]), "unresolved_conflicts": len(conflicts),
+        "cited_evidence_ids": sorted(set(opinion.evidence_ids)) if opinion else [],
+        "initial_conflicts": len(conflicts),
+        "conflict_fact_keys": fact_keys, "initial_conflict_fact_keys": fact_keys.copy(),
+        "conflict_evidence_pairs": evidence_pairs, "initial_conflict_evidence_pairs": evidence_pairs.copy(),
     }
 
 
