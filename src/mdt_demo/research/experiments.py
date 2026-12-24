@@ -8,7 +8,7 @@ import re
 import sys
 from tempfile import NamedTemporaryFile
 
-from pydantic import ValidationError, __version__ as pydantic_version
+from pydantic import Field, ValidationError, __version__ as pydantic_version
 
 from mdt_demo import schemas as base_schemas
 from mdt_demo.api_schemas import APIError
@@ -151,11 +151,16 @@ def load_annotations_file(path: Path | None) -> dict[str, dict]:
     return parse_annotations_text(path.read_text(encoding="utf-8"), jsonl=path.suffix.lower() == ".jsonl")
 
 
-def parse_annotations_text(text: str, *, jsonl: bool) -> dict[str, dict]:
+class _UnanimousPairInput(evaluation.BlindAnnotationInput):
+    # Two separate, valid workbench IDs may exceed the single-reviewer limit when joined.
+    annotator_id: str = Field(min_length=3, max_length=161)
+
+
+def parse_annotations_text(text: str, *, jsonl: bool, include_review_metadata: bool = False) -> dict[str, dict]:
     if jsonl:
         raw = [
             json.loads(line, object_pairs_hook=_unique_json_keys)
-            for line in text.splitlines()
+            for line in text.split("\n")
             if line.strip()
         ]
     else:
@@ -174,7 +179,7 @@ def parse_annotations_text(text: str, *, jsonl: bool) -> dict[str, dict]:
     annotations = {}
     ignored_extra = {
         "scenario_id", "updated_at", "created_at", "protocol_version",
-        "resolved_from_annotators", "source_disagreement_types",
+        "resolved_from_annotators", "source_disagreement_types", "submissions_sha256",
         "reference_source", "adjudicator_id", "adjudication_rationale",
     }
     for index, (key, item) in enumerate(entries, 1):
@@ -194,12 +199,24 @@ def parse_annotations_text(text: str, *, jsonl: bool) -> dict[str, dict]:
             payload["annotator_id"] = item["adjudicator_id"]
         if "adjudication_rationale" in item and "rationale" not in payload:
             payload["rationale"] = item["adjudication_rationale"]
+        schema = evaluation.BlindAnnotationInput
+        raters = item.get("resolved_from_annotators")
+        if (item.get("reference_source") == "unanimous_multi_rater" and "adjudicator_id" not in item
+                and isinstance(raters, list) and len(raters) == 2
+                and all(isinstance(r, str) and r == r.strip() and 1 <= len(r) <= 80 for r in raters)
+                and raters[0] != raters[1] and payload.get("annotator_id") == ",".join(raters)):
+            schema = _UnanimousPairInput
         try:
-            validated = evaluation.BlindAnnotationInput.model_validate(payload).model_dump(mode="json")
+            validated = schema.model_validate(payload).model_dump(mode="json")
         except ValidationError:
             raise ValueError(f"第 {index} 条标注不符合独立标注契约，请核对字段、专科和流程标签。") from None
         if any(validated[k] != value for k, value in identity.items()):
             raise ValueError(f"第 {index} 条标注的病例版本或触发事件与场景编号不一致。")
+        if include_review_metadata:
+            # Keep the historical scoring projection and its digest unchanged by default.
+            for field in ("reference_source", "protocol_version", "resolved_from_annotators", "adjudicator_id"):
+                if field in item:
+                    validated[field] = item[field]
         annotations[sid] = {**validated, "scenario_id": sid}
     return annotations
 

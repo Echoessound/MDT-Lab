@@ -14,7 +14,6 @@ import math
 import os
 from pathlib import Path
 import random
-import re
 from statistics import median
 from tempfile import NamedTemporaryFile
 from threading import RLock
@@ -24,7 +23,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from ..api_schemas import APIError
 from ..schemas import Decision
-from .blind_review import material_from_frozen, validate_reference
+from .blind_review import conflict_reference_ids, material_from_frozen, validate_reference
 from .engine import REQUIRED, _review_input, conflict_evidence_pairs, conflict_fact_keys, freeze_context
 from .schemas import ResearchCase, Role
 from .workflow_designer import FACT_LABELS_ZH, evaluate_ablation_matrix, infer_semantic_completeness
@@ -37,7 +36,6 @@ SYSTEM_CONFLICT_DIMENSIONS = frozenset({"source_fact_conflict", "information_suf
 _FACT_LABELS_TO_KEYS = {label: key for key, label in FACT_LABELS_ZH.items()}
 _BIOMARKER_ALIASES = {"egfr": "egfr_status", "kras": "kras_status", "alk": "alk_status"}
 _KNOWN_FACT_KEYS = frozenset(FACT_LABELS_ZH).union(*REQUIRED.values())
-_EVIDENCE_ID = re.compile(r"[A-Za-z0-9_-]+:[A-Za-z_][A-Za-z0-9_]*")
 _SAFETY_BLOCKS = frozenset({"NEED_MORE_INFORMATION", "DEFER_DECISION"})
 _STRATUM_CAPTIONS = {
     "by_trigger_event_type": "触发事件类型",
@@ -350,7 +348,7 @@ def _parse_conflict_references(items: list[str]) -> tuple[set[str], set[str]]:
     facts: set[str] = set()
     pairs: set[str] = set()
     for entry in items:
-        ids = sorted(set(_EVIDENCE_ID.findall(entry)))
+        ids = sorted(conflict_reference_ids(entry))
         if ids:
             facts.update(_canonicalize_fact_token(eid.split(":", 1)[1]) for eid in ids)
             pairs.update(f"{a}|{b}" for a, b in combinations(ids, 2))
@@ -372,7 +370,7 @@ _CONFLICT_SCORING_RULES = {
     "reference_policy": (
         "Omitted or null expected_conflicts is unscored. Explicit [] is a no-conflict reference. "
         "Score pairs when pairs are annotated or the reference is empty. Attribute a mismatch "
-        "when unresolved fact sets differ or when explicitly annotated pair sets differ."
+        "when unresolved fact sets differ or when a scored pair set differs."
     ),
     "aggregation": "Micro-average set precision, recall and F1. Zero denominators yield null.",
     "resolution": (
@@ -397,8 +395,13 @@ class _ConflictReadout:
     reference_pairs: set[str]
 
     @property
+    def score_pairs(self) -> bool:
+        # Explicit [] rules out all pairs. Fact-only references leave pairs unassessed.
+        return bool(self.reference_pairs) or not self.reference_facts
+
+    @property
     def mismatch(self) -> bool:
-        return self.facts != self.reference_facts or (bool(self.reference_pairs) and self.pairs != self.reference_pairs)
+        return self.facts != self.reference_facts or (self.score_pairs and self.pairs != self.reference_pairs)
 
     @classmethod
     def from_archive(cls, method: dict, trajectory: dict, report: dict, expected: list[str]) -> _ConflictReadout:
@@ -445,7 +448,7 @@ def _summarize_reference_sets(rows: list[dict]) -> dict:
         if conflicts is not None:
             conflict_facts.update(conflicts.facts, conflicts.reference_facts)
             initial_facts.update(conflicts.initial_facts, conflicts.reference_facts)
-            if conflicts.reference_pairs or not conflicts.reference_facts:
+            if conflicts.score_pairs:
                 conflict_pairs.update(conflicts.pairs, conflicts.reference_pairs)
                 initial_pairs.update(conflicts.initial_pairs, conflicts.reference_pairs)
         cited = row["cited_evidence_ids"]

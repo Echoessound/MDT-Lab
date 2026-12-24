@@ -298,22 +298,24 @@ def compute_case_longitudinal_dynamics(case: ResearchCase) -> dict:
         adaptive_util = compute_specialist_utilities(frozen)
         event_route = route_case(frozen, event.event_id, "event")
 
+        # All three mock strategies receive the same bounded input, even before
+        # the engine applies its own cutoff. Return only checkpoint summaries.
         rep_event = execute(
-            case,
+            frozen,
             RunRequest(case_id=case.case_id, case_version=case.version, trigger_event_id=event.event_id, routing_mode="event"),
             f"dyn_evt_{event.event_id}",
             lambda *args: None,
             lambda: False,
         )
         rep_adaptive = execute(
-            case,
+            frozen,
             RunRequest(case_id=case.case_id, case_version=case.version, trigger_event_id=event.event_id, routing_mode="adaptive"),
             f"dyn_adp_{event.event_id}",
             lambda *args: None,
             lambda: False,
         )
         rep_fixed = execute(
-            case,
+            frozen,
             RunRequest(case_id=case.case_id, case_version=case.version, trigger_event_id=event.event_id, routing_mode="fixed"),
             f"dyn_fix_{event.event_id}",
             lambda *args: None,

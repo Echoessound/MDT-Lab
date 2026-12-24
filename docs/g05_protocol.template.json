@@ -1,0 +1,18 @@
+{
+  "pilot_plan_sha256": null,
+  "scenario_count": null,
+  "family_count": null,
+  "sample_manifest_sha256": null,
+  "test_reference_sha256": null,
+  "prompt_sha256": null,
+  "scoring_sha256": null,
+  "code_commit": null,
+  "primary_endpoint": "",
+  "secondary_endpoints": "",
+  "exclusion_rules": "",
+  "stopping_rules": "",
+  "missing_output_policy": "",
+  "sample_size_rationale": "",
+  "repeat_rationale": "",
+  "reviewer_approval": false
+}

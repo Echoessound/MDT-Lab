@@ -1,0 +1,26 @@
+{
+  "version": "mdt-repro-inventory-v1",
+  "sha256": {
+    "data/acrin_6668/cohort_v1/SHA256SUMS": "9acd66b7cec059f3298b6a3bb9d570291a3bb96eb09b129f8f952c20585762e5",
+    "outputs/acrin_6668_increment_v1/SHA256SUMS_ALL": "62ca43541ceb7e64dfcb30e2807b3d9b8804a97d6899350aa21864b0ced3a73c",
+    "outputs/acrin_6668_increment_v1/frozen_cohort/SHA256SUMS": "142c512caec7a886aa6d418cc453f0c635592a3f368b5c6ffc72025a1526cdf0",
+    "outputs/acrin_6668_increment_v1_unseen/SHA256SUMS": "ff23328081b7c1057990cada8bd584e19715ebd4276bae988c9345b548f96afd",
+    "outputs/acrin_unseen_dev_calibration_v1/SHA256SUMS": "2becd99fd83a703845569b463d543cf383870cbaab2ecda3c85f542612ce3f02",
+    "outputs/experiments/acrin_cohort_v1/dev_mock/reproduce.md": "b8e2fe9afd4671022b98e6aeef29783f277a9d8d8e9fe5ecee27e9bec796d5d4",
+    "outputs/experiments/acrin_unseen_dev_calibration_analysis_v1/SHA256SUMS": "ce15fa9c7f2153dac411054573e2b40d8b662b6dc6379b18ae6ea2f466bdc55b",
+    "outputs/experiments/acrin_unseen_dev_deepseek_calibration_v1/SHA256SUMS": "009e77f056d55372b792c5d15eed5721d91e9753503feeecc28d3edf5354a75d",
+    "outputs/experiments/acrin_unseen_dev_deepseek_diagnostics_v1/SHA256SUMS": "6fa7137485ed9cfef269229530325ab86cbdb4b070afbc9c08db20b2f84d007c",
+    "outputs/experiments/acrin_unseen_dev_deepseek_diagnostics_v2/SHA256SUMS": "80e3cdaf34c63e21cf4518458229c50474b13da454901603672325944be9c410",
+    "outputs/experiments/acrin_unseen_dev_deepseek_pilot_v1/SHA256SUMS": "9f21c9e8ceaa0491185f3db41b97bdf166cd49404f4d9302df343a77b487a2c5",
+    "outputs/experiments/acrin_unseen_dev_deepseek_pilot_v1_offline_diag/SHA256SUMS": "9b730f183fc09fde9a8e98d90ba64c54ae425acfa8725537dd355a73a9dba6d2",
+    "outputs/experiments/acrin_unseen_dev_mock_v1/SHA256SUMS": "a0359181889cdd40b829d6c391079efe4286fb697c4ef3dc34d995146d970a8f",
+    "outputs/experiments/repro_pack_lung_v1/reproduce.md": "c5c26703a9f400e821f67c0759dfdbbe1aa0fbaa3d5e37f9a838ea9a622b115c",
+    "outputs/experiments/repro_pack_synthea_v1/reproduce.md": "3f7d1d7fd94dec3e88ff49a476b81185bb177921e74b76b6573869f7ef0907a8",
+    "outputs/experiments/tcga_luad_dev_mock_v1/SHA256SUMS": "61efb45d83ff24145d943decb271ed6f06802f6fcaebb4210e6cc6bdbf754780",
+    "outputs/experiments/tcia_nsclc_dev_mock_v1/SHA256SUMS": "227beebdf8f574a083ba00adede43bf7ce6323b075ecadc2d9eee637942259dc",
+    "outputs/tcga_luad_cohort_v1/SHA256SUMS": "22d078060b0e358ee818c795636922afc6b1d4beaf7cc271e3dea5142b66112a",
+    "outputs/tcga_luad_cohort_v1/frozen_cohort/SHA256SUMS": "d442efe74328a5a4195fc33bf7d3776293c393bcec4b944646d91425368dbe9e",
+    "outputs/tcia_nsclc_cohort_v1/SHA256SUMS": "9fdc0c26118961c7de083382e92b7d63915e1951364f2eb7c7dccb9edd0d1d14",
+    "outputs/tcia_nsclc_cohort_v1/frozen_cohort/SHA256SUMS": "0b9f0b1e14cb61280fb3482ca725dd5c51366474d90aa7116e0b2885e26cae32"
+  }
+}

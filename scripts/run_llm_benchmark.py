@@ -7,7 +7,7 @@ appear in shell history, manifest JSON, or reproduction artifacts.
 from __future__ import annotations
 
 import argparse
-from contextlib import nullcontext
+from contextlib import ExitStack
 import hashlib
 import json
 import os
@@ -19,6 +19,7 @@ from pydantic import SecretStr, ValidationError
 from dotenv import dotenv_values
 
 from mdt_demo.api_schemas import APIError
+from mdt_demo.research.acrin_timing import require_visible_registration
 from mdt_demo.research.cohort_freeze import inside_frozen_cohort, replay_frozen_split
 from mdt_demo.research.cohort_split import scenario_manifest_lines
 from mdt_demo.research.experiments import load_cases
@@ -26,11 +27,14 @@ from mdt_demo.research.llm_benchmark import (
     evaluate_llm_ablation_matrix,
     g01_request_plan,
     run_g01_smoke_suite,
+    rule_hint_settings,
+    trajectory_order,
 )
 from mdt_demo.research.llm_checkpoint import (
     RESULTS, BatchPaused, TrajectoryCheckpoint, build_plan, open_checkpoint,
 )
 from mdt_demo.research.provider import RunLLM, default_response_format, is_deepseek_endpoint, prompt_version
+from mdt_demo.research.role_models import RoleLLMDispatcher, load_role_configs, role_model_metadata
 from mdt_demo.research.provider_config import LLMConfigInput, ProviderError, public_dns_routing
 
 
@@ -89,29 +93,47 @@ def _paired_inputs(args):
             }
         else:
             dataset = {**dataset, "scenario_filter": scenario_filter}
+    dataset = {**dataset, "selected_scenario_count": len(rows)}
     if not rows:
         raise ValueError("所选队列没有可执行的截点。")
     cases_by_version = {(case.case_id, case.version): case for case in cases}
-    return dataset, [(row, cases_by_version[row["case_id"], row["case_version"]]) for row in rows]
+    planned = [(row, cases_by_version[row["case_id"], row["case_version"]]) for row in rows]
+    # Check the entire selected batch before acquiring DNS, provider, or checkpoint resources.
+    for row, case in planned:
+        require_visible_registration(case, row["trigger_event_id"])
+    return dataset, planned
 
 
-def _run_paired(args, config, thinking_mode):
-    dataset, planned = _paired_inputs(args)
-
+def _run_paired(args, config, thinking_mode, role_configs, dataset, planned):
     def create_llm():
+        if role_configs:
+            return RoleLLMDispatcher(role_configs, llm_class=RunLLM)
         return RunLLM(
             config,
             response_format_mode=args.json_mode,
             transport_retries=args.transport_retries,
         )
 
+    probe = create_llm()
+    try:
+        execution_source = probe.execution_source
+    finally:
+        probe.close()
     model = {
         "model": config.model, "provider": config.provider, "base_url": config.base_url,
         "response_format_mode": args.json_mode, "thinking_mode": thinking_mode,
-        "prompt_version": prompt_version(args.json_mode), "temperature": args.temperature,
-        "max_output_tokens_per_request": args.max_tokens, "timeout_seconds": args.timeout,
-        "execution_source": create_llm().execution_source,
+        "prompt_version": prompt_version(args.json_mode), "temperature": config.temperature,
+        "max_output_tokens_per_request": config.max_output_tokens, "timeout_seconds": config.timeout_seconds,
+        "execution_source": execution_source,
+        "interleave_methods": args.interleave, "interleave_seed": args.interleave_seed,
+        **rule_hint_settings(args.rule_hints), **role_model_metadata(role_configs),
     }
+    planned = [
+        ({**row, "trajectory_execution_order": trajectory_order(
+            case, row["trigger_event_id"], interleave=args.interleave, seed=args.interleave_seed,
+            repeat_index=args.repeat_index)}, case)
+        for row, case in planned
+    ]
     if args.transport_retries != 1:
         model["transport_retries"] = args.transport_retries
     plan, snapshots = build_plan(dataset, planned, model, args.repeat_index, Path(__file__).resolve())
@@ -127,7 +149,8 @@ def _run_paired(args, config, thinking_mode):
                 matrix = evaluate_llm_ablation_matrix(
                     case, scenario["trigger_event_id"], lambda: checkpoint.bind_llm(create_llm()),
                     trajectory_runner=lambda trajectory, run: checkpoint.run(sid, trajectory, run),
-                    sleep_seconds=args.sleep_seconds,
+                    sleep_seconds=args.sleep_seconds, interleave=args.interleave, interleave_seed=args.interleave_seed,
+                    repeat_index=args.repeat_index, rule_hints=args.rule_hints, role_configs=role_configs,
                 )
                 matrix.update(
                     frozen_case=snapshots[sid], frozen_input_sha256=scenario["frozen_input_sha256"],
@@ -184,11 +207,19 @@ def main() -> int:
     parser.add_argument("--max-requests", type=int, help="配对批次累计 HTTP 尝试硬上限，含重试及恢复前的用量")
     parser.add_argument("--max-trajectories", type=int, help="本次最多新运行的唯一轨迹数，达到后可续跑")
     parser.add_argument("--repeat-index", type=int, default=1, help="独立重复实验序号，默认 1，每次重复使用新目录")
+    parser.add_argument("--interleave", action="store_true", help="按场景和重复序号确定性打乱配对轨迹执行顺序")
+    parser.add_argument("--interleave-seed", type=int, help="配对轨迹顺序的随机种子（默认 2026）")
+    parser.add_argument("--rule-hints", choices=["on", "off"], default="on", help="配对实验是否向模型提供规则提示")
+    parser.add_argument("--role-config", type=Path, help="各角色的模型和凭据环境变量配置（JSON）")
     parser.add_argument("--public-dns", action="store_true",
                         help="先通过 HTTPS DoH 解析并校验目标主机的公网 IPv4，并在请求间轮转连接 IP")
     parser.add_argument("--scenario-id", action="append", default=[],
                         help="可选（paired 模式）：仅运行指定的场景编号（可重复传入，须位于当前所选范围内）")
     args = parser.parse_args()
+    if args.mode != "paired" and (args.interleave or args.interleave_seed is not None or args.rule_hints == "off"):
+        parser.error("轨迹交错和规则提示消融需要 --mode paired。")
+    if args.interleave_seed is None:
+        args.interleave_seed = 2026
     if args.max_tokens is None:
         args.max_tokens = 2000 if args.mode == "paired" else 800
     if not 1 <= args.transport_retries <= 4:
@@ -214,35 +245,48 @@ def main() -> int:
     elif args.split_filter is not None or args.cohort_input:
         parser.error("--split-filter 和 --cohort-input 需要配合 --frozen-cohort 使用")
 
-    api_key = os.environ.get(args.api_key_env)
-    if args.env_file is not None and api_key is None:
+    environ = os.environ
+    if args.env_file is not None:
         if not args.env_file.is_file():
             parser.error("指定的 --env-file 文件不存在。")
-        api_key = dotenv_values(args.env_file).get(args.api_key_env)
-    api_key = (api_key or "").strip()
-    config = None
-    issues = []
-    if not api_key:
-        issues.append({"field": "api_key", "reason": "missing", "environment_variable": args.api_key_env})
-    try:
-        config = LLMConfigInput(
-            provider=args.provider,
-            base_url=args.base_url,
-            model=args.model,
-            api_key=SecretStr(api_key) if api_key else None,
-            timeout_seconds=args.timeout,
-            temperature=args.temperature,
-            max_output_tokens=args.max_tokens,
-        )
-    except ValidationError as exc:
-        for error in exc.errors(include_input=False, include_url=False, include_context=False):
-            field = error["loc"][0]
-            absent = field in {"base_url", "model"} and not getattr(args, field)
-            issues.append({"field": field, "reason": "missing" if absent else error["type"]})
+        environ = {**dotenv_values(args.env_file), **os.environ}
 
-    if args.json_mode is None:
-        args.json_mode = default_response_format(config) if config else "json_schema"
-    thinking_mode = "disabled" if config and is_deepseek_endpoint(config) else "provider_default"
+    role_configs = {}
+    if args.role_config is not None:
+        try:
+            role_configs, issues = load_role_configs(args.role_config, defaults=vars(args), environ=environ)
+        except ValueError as exc:
+            parser.error(str(exc))
+        reviewer = role_configs.get("general_reviewer")
+        config = reviewer.config if reviewer else None
+        args.json_mode = reviewer.response_format_mode if reviewer else None
+        thinking_mode = reviewer.thinking_mode if reviewer else None
+    else:
+        api_key = (environ.get(args.api_key_env) or "").strip()
+        config = None
+        issues = []
+        if not api_key:
+            issues.append({"field": "api_key", "reason": "missing", "environment_variable": args.api_key_env})
+        try:
+            config = LLMConfigInput(
+                provider=args.provider,
+                base_url=args.base_url,
+                model=args.model,
+                api_key=SecretStr(api_key) if api_key else None,
+                timeout_seconds=args.timeout,
+                temperature=args.temperature,
+                max_output_tokens=args.max_tokens,
+            )
+        except ValidationError as exc:
+            for error in exc.errors(include_input=False, include_url=False, include_context=False):
+                field = error["loc"][0]
+                absent = field in {"base_url", "model"} and not getattr(args, field)
+                issues.append({"field": field, "reason": "missing" if absent else error["type"]})
+
+        if args.json_mode is None:
+            args.json_mode = default_response_format(config) if config else "json_schema"
+        thinking_mode = "disabled" if config and is_deepseek_endpoint(config) else "provider_default"
+    role_settings = role_model_metadata(role_configs)
     if inside_frozen_cohort(args.output_dir):
         parser.error("请将运行结果保存到冻结目录以外。")
     if args.mode == "preflight":
@@ -254,9 +298,10 @@ def main() -> int:
             "base_url": config.base_url if config else None,
             "response_format_mode": args.json_mode,
             "thinking_mode": thinking_mode,
-            "max_output_tokens_per_request": args.max_tokens,
+            "max_output_tokens_per_request": config.max_output_tokens if config else args.max_tokens,
+            **role_settings,
             "http_attempts_made": 0,
-            **g01_request_plan(),
+            **g01_request_plan(args.transport_retries, role_settings["role_models"]),
         }
         args.output_dir.mkdir(parents=True, exist_ok=True)
         out_path = args.output_dir / "g01_preflight.json"
@@ -268,21 +313,22 @@ def main() -> int:
     if issues:
         parser.error("模型配置待补充或修正：" + ", ".join(item.get("environment_variable", item["field"]) for item in issues))
 
-    args.output_dir.mkdir(parents=True, exist_ok=True)
-
-    dns_ctx = (
-        public_dns_routing(urlsplit(config.base_url).hostname or "")
-        if args.public_dns
-        else nullcontext()
-    )
     try:
-        with dns_ctx:
+        if args.mode == "paired":
+            dataset, planned = _paired_inputs(args)
+        args.output_dir.mkdir(parents=True, exist_ok=True)
+        with ExitStack() as dns_contexts:
+            if args.public_dns:
+                endpoints = [item.config.base_url for item in role_configs.values()] or [config.base_url]
+                for host in sorted({urlsplit(endpoint).hostname for endpoint in endpoints}):
+                    dns_contexts.enter_context(public_dns_routing(host))
             if args.mode == "smoke":
                 result = run_g01_smoke_suite(
                     config,
                     response_format_mode=args.json_mode,
                     sleep_seconds=args.sleep_seconds,
                     transport_retries=args.transport_retries,
+                    role_configs=role_configs,
                 )
                 out_path = args.output_dir / "g01_smoke_report.json"
                 out_path.write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
@@ -297,12 +343,11 @@ def main() -> int:
                 )
                 return 0 if (compat["connection_passed"] and compat["all_scenarios_completed"] and compat["all_temporal_audits_passed"]) else 1
 
-            try:
-                return _run_paired(args, config, thinking_mode)
-            except APIError as exc:
-                parser.error(f"{exc.code}: {exc.message}")
-            except (ValueError, OSError) as exc:
-                parser.error(str(exc))
+            return _run_paired(args, config, thinking_mode, role_configs, dataset, planned)
+    except APIError as exc:
+        parser.error(f"{exc.code}: {exc.message}")
+    except (ValueError, OSError) as exc:
+        parser.error(str(exc))
     except ProviderError as exc:
         parser.exit(2, f"{exc.code}: {exc.message}\n")
 

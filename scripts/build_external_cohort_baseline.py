@@ -25,7 +25,9 @@ from mdt_demo.research.cohort_freeze import (
 )
 from mdt_demo.research.dataset_metadata import DatasetBatch
 from mdt_demo.research.datasets import map_catalog_collection
+from mdt_demo.research.engine import freeze_context
 from mdt_demo.research.evaluation import METHOD_ORDER, evaluate_library
+from mdt_demo.research.experiments import digest
 from scripts.export_blind_tasks import export_blind_tasks
 
 COHORT_SPECS: dict[str, tuple[str, str]] = {
@@ -46,20 +48,10 @@ def _write_sha256sums(directory: Path, rel_paths: list[Path]) -> None:
     (directory / "SHA256SUMS").write_text("".join(lines), encoding="utf-8")
 
 
-def build_external_cohort_baseline(
-    cohort_key: str,
-    *,
-    cohort_dir: Path,
-    exp_dir: Path,
-    cache_dir: Path = ROOT / "data/raw/external",
-    datasets_json: Path = ROOT / "data/public_cohorts/datasets.json",
-    dev_ratio: float = 0.30,
-    split_seed: int = 2026,
-) -> dict:
+def prepare_external_inputs(cohort_key: str, cohort_dir: Path, cache_dir: Path, datasets_json: Path):
+    """Map a checksum-verified release into reproducible JSON windows."""
     if cohort_key not in COHORT_SPECS:
         raise ValueError(f"不支持的外部队列：{cohort_key}")
-    if inside_frozen_cohort(exp_dir):
-        raise ValueError("实验结果目录不能位于冻结队列目录内。")
     dataset_id, source_key = COHORT_SPECS[cohort_key]
     releases = DatasetBatch.model_validate_json(datasets_json.read_bytes()).datasets
     dataset = next((d for d in releases if d.dataset_id == dataset_id), None)
@@ -67,8 +59,6 @@ def build_external_cohort_baseline(
         raise ValueError(f"发布清单中未找到数据集 {dataset_id}。")
     entry = dataset.files[0]
     raw_path = cache_dir / entry.filename
-    if not raw_path.is_file():
-        raise FileNotFoundError(f"本地缺少已校验原始文件：{raw_path}")
     raw = raw_path.read_bytes()
     if len(raw) != entry.byte_size or _sha256_bytes(raw) != entry.sha256:
         raise ValueError(f"{entry.filename} 未通过官方发布清单字节数与 SHA-256 校验。")
@@ -92,6 +82,100 @@ def build_external_cohort_baseline(
         input_paths.append(part_path)
         source_specs.append(("research_json", part_path, len(chunk)))
 
+    return dataset, prepared, input_paths, source_specs
+
+
+def evaluate_dev_baseline(cohort_key: str, dev_cases, dev_rows: list[dict], split: dict,
+                          source_sha256: dict[str, str], *, dataset_id: str | None = None):
+    """Score the exact development whitelist and serialize the two published tables."""
+    dev_manifest = {r["scenario_id"]: r for r in dev_rows}
+    dev_roster = {c.case_id: split["case_to_family"][c.case_id] for c in dev_cases}
+    allowed = set(split["dev_families"]) - set(split["test_families"])
+    actual = [(c, e.event_id) for c in dev_cases for e in c.timeline]
+    if (not actual or len(dev_manifest) != len(dev_rows) or len(actual) != len(dev_rows)
+            or not set(dev_roster.values()) <= allowed):
+        raise ValueError("仅允许评估时序核验通过且逐条匹配的开发集截点。")
+    for (case, trigger), row in zip(actual, dev_rows, strict=True):
+        family = dev_roster[case.case_id]
+        if (split["family_to_split"][family] != "dev" or row["split"] != "dev"
+                or row["temporal_audit_passed"] is not True or row["case_family_id"] != family
+                or (row["case_id"], row["case_version"], row["trigger_event_id"]) != (case.case_id, case.version, trigger)
+                or row["scenario_id"] != f"{case.case_id}:v{case.version}:{trigger}"
+                or row["frozen_input_sha256"] != digest(freeze_context(case, trigger).model_dump(mode="json"))):
+            raise ValueError("开发集截点与原始划分或冻结输入不符。")
+    result = evaluate_library(dev_cases, trigger_scope="all", annotations={}, case_family_map=dev_roster)
+    if (result["execution_mode"] != "mock" or result["execution_source"] != "deterministic_rules"
+            or result["annotated_scenario_count"] or result["scenario_count"] != len(dev_manifest)):
+        raise ValueError("开发集基线必须为无独立标注的确定性 Mock。")
+
+    reader = csv.DictReader(io.StringIO(result["scores_csv"]))
+    extra_fields = ["frozen_input_sha256", "blind_material_sha256"]
+    csv_buf = io.StringIO(newline="")
+    writer = csv.DictWriter(csv_buf, fieldnames=[*reader.fieldnames, *extra_fields], lineterminator="\n")
+    writer.writeheader()
+    seen_pairs = set()
+    for row in reader:
+        sid, mid = row["scenario_id"], row["method_id"]
+        if mid not in METHOD_ORDER or sid not in dev_manifest or (sid, mid) in seen_pairs:
+            raise ValueError("开发集方法或截点异常。")
+        seen_pairs.add((sid, mid))
+        ref = dev_manifest[sid]
+        if (row["case_family_id"] != ref["case_family_id"] or row["trigger_event_id"] != ref["trigger_event_id"]
+                or int(row["visible_events"]) != ref["visible_event_count"]
+                or row["execution_source"] != "deterministic_rules"
+                or any(row[k] for k in ("expected_decision", "required_agents", "reference_missing_fields"))):
+            raise ValueError("开发集方法记录与冻结输入或无参考条件不符。")
+        writer.writerow({**row, "frozen_input_sha256": ref["frozen_input_sha256"], "blind_material_sha256": ref["blind_material_sha256"]})
+
+    if seen_pairs != {(sid, mid) for sid in dev_manifest for mid in METHOD_ORDER}:
+        raise ValueError("开发集方法配对不完整。")
+
+    method_keys = [
+        "method_id", "name", "scenario_count", "status_counts", "total_calls",
+        "avg_calls", "call_saving_vs_fixed_pct", "avg_discussion_rounds",
+        "decisions", "gate_interceptions",
+    ]
+    summary_payload = {
+        "cohort": cohort_key,
+        "split": "dev",
+        "family_count": result["family_count"],
+        "scenario_count": result["scenario_count"],
+        "method_rows": len(seen_pairs),
+        "test_scenarios_evaluated": 0,
+        "execution_mode": result["execution_mode"],
+        "execution_source": result["execution_source"],
+        "protocol_version": result["protocol_version"],
+        "matrix_protocol_versions": result["matrix_protocol_versions"],
+        "independent_annotations": result["annotated_scenario_count"],
+        "memory_impact_scenarios": result["memory_impact_scenarios"],
+        "source_sha256": source_sha256,
+        "methods": [{k: m[k] for k in method_keys} for m in result["methods"]],
+    }
+    if dataset_id:
+        summary_payload["dataset_id"] = dataset_id
+    files = {
+        "paired_results.csv": csv_buf.getvalue().encode("utf-8"),
+        "summary.json": (json.dumps(summary_payload, ensure_ascii=False, indent=2, sort_keys=True) + "\n").encode("utf-8"),
+    }
+    return summary_payload, files
+
+
+def build_external_cohort_baseline(
+    cohort_key: str,
+    *,
+    cohort_dir: Path,
+    exp_dir: Path,
+    cache_dir: Path = ROOT / "data/raw/external",
+    datasets_json: Path = ROOT / "data/public_cohorts/datasets.json",
+    dev_ratio: float = 0.30,
+    split_seed: int = 2026,
+) -> dict:
+    if inside_frozen_cohort(exp_dir):
+        raise ValueError("实验结果目录不能位于冻结队列目录内。")
+    dataset, prepared, input_paths, source_specs = prepare_external_inputs(
+        cohort_key, cohort_dir, cache_dir, datasets_json,
+    )
+    entry = dataset.files[0]
     cases, manifest, rows = prepare_cohort(
         source_specs,
         trigger_scope="all",
@@ -190,58 +274,17 @@ def build_external_cohort_baseline(
     dev_cases, _, replay_dev_rows = replay_frozen_split(frozen_dir, input_paths, "dev")
     if [r["scenario_id"] for r in replay_dev_rows] != [r["scenario_id"] for r in dev_rows]:
         raise ValueError("开发集回放截点与冻结清单不一致。")
-    dev_manifest = {r["scenario_id"]: r for r in replay_dev_rows}
-    dev_roster = {c.case_id: split["case_to_family"][c.case_id] for c in dev_cases}
-    result = evaluate_library(dev_cases, trigger_scope="all", annotations={}, case_family_map=dev_roster)
-
-    exp_dir.mkdir(parents=True, exist_ok=True)
-    reader = csv.DictReader(io.StringIO(result["scores_csv"]))
-    extra_fields = ["frozen_input_sha256", "blind_material_sha256"]
-    csv_buf = io.StringIO(newline="")
-    writer = csv.DictWriter(csv_buf, fieldnames=[*reader.fieldnames, *extra_fields], lineterminator="\n")
-    writer.writeheader()
-    seen_pairs = set()
-    for row in reader:
-        sid, mid = row["scenario_id"], row["method_id"]
-        if mid not in METHOD_ORDER or (sid, mid) in seen_pairs:
-            raise ValueError(f"异常方法记录：{sid}/{mid}")
-        seen_pairs.add((sid, mid))
-        ref = dev_manifest[sid]
-        writer.writerow({**row, "frozen_input_sha256": ref["frozen_input_sha256"], "blind_material_sha256": ref["blind_material_sha256"]})
-
-    paired_csv_path = exp_dir / "paired_results.csv"
-    paired_csv_path.write_text(csv_buf.getvalue(), encoding="utf-8", newline="\n")
-
-    method_keys = [
-        "method_id", "name", "scenario_count", "status_counts", "total_calls",
-        "avg_calls", "call_saving_vs_fixed_pct", "avg_discussion_rounds",
-        "decisions", "gate_interceptions",
-    ]
-    summary_payload = {
-        "cohort": cohort_key,
-        "dataset_id": dataset.dataset_id,
-        "split": "dev",
-        "family_count": result["family_count"],
-        "scenario_count": result["scenario_count"],
-        "method_rows": len(seen_pairs),
-        "test_scenarios_evaluated": 0,
-        "execution_mode": result["execution_mode"],
-        "execution_source": result["execution_source"],
-        "protocol_version": result["protocol_version"],
-        "matrix_protocol_versions": result["matrix_protocol_versions"],
-        "independent_annotations": result["annotated_scenario_count"],
-        "memory_impact_scenarios": result["memory_impact_scenarios"],
-        "source_sha256": {
+    summary_payload, files = evaluate_dev_baseline(
+        cohort_key, dev_cases, replay_dev_rows, split, {
             "raw_source": entry.sha256,
             "dataset_manifest": _sha256_bytes((frozen_dir / "dataset_manifest.json").read_bytes()),
             "scenario_manifest": _sha256_bytes((frozen_dir / "scenario_manifest.jsonl").read_bytes()),
             "dev_tasks": _sha256_bytes(dev_tasks_path.read_bytes()),
-        },
-        "methods": [{k: m[k] for k in method_keys} for m in result["methods"]],
-    }
-    summary_path = exp_dir / "summary.json"
-    summary_path.write_text(json.dumps(summary_payload, ensure_ascii=False, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-
+        }, dataset_id=dataset.dataset_id,
+    )
+    exp_dir.mkdir(parents=True, exist_ok=True)
+    for name, data in files.items():
+        (exp_dir / name).write_bytes(data)
     b3 = next(m for m in summary_payload["methods"] if m["method_id"] == "B3")
     a3 = next(m for m in summary_payload["methods"] if m["method_id"] == "A3")
     exp_readme = exp_dir / "README.md"
@@ -249,10 +292,10 @@ def build_external_cohort_baseline(
         "\n".join([
             f"# {dataset.name} 开发集八组配对 Mock 基线 (`{cohort_key}`)",
             "",
-            f"- **执行范围**：仅 `dev` 划分（`{result['family_count']}` 病例族 / `{result['scenario_count']}` 截点 / `{len(seen_pairs)}` 方法记录；`test_scenarios_evaluated = 0`；真实模型请求 `0` 次）。",
+            f"- **执行范围**：仅 `dev` 划分（`{summary_payload['family_count']}` 病例族 / `{summary_payload['scenario_count']}` 截点 / `{summary_payload['method_rows']}` 方法记录；`test_scenarios_evaluated = 0`；真实模型请求 `0` 次）。",
             f"- **路由对比**：`B3` 总调用 `{b3['total_calls']}`（均值 `{b3['avg_calls']}`） vs `A3` 固定全员 `{a3['total_calls']}`（均值 `{a3['avg_calls']}`），节省 `{b3['call_saving_vs_fixed_pct']}%`。",
             f"- **A2 语义补齐**：`READY_FOR_REVIEW={next(m for m in summary_payload['methods'] if m['method_id']=='A2')['decisions'].get('READY_FOR_REVIEW', 0)}` · `NEED_MORE_INFORMATION={next(m for m in summary_payload['methods'] if m['method_id']=='A2')['decisions'].get('NEED_MORE_INFORMATION', 0)}`。",
-            f"- **纵向记忆影响截点**：`{result['memory_impact_scenarios']} / {result['scenario_count']}`。",
+            f"- **纵向记忆影响截点**：`{summary_payload['memory_impact_scenarios']} / {summary_payload['scenario_count']}`。",
             "",
             "```sh",
             f"(cd {exp_dir} && shasum -a 256 -c SHA256SUMS)",

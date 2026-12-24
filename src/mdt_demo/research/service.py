@@ -12,10 +12,11 @@ from uuid import uuid4
 from pydantic import ValidationError
 
 from ..api_schemas import APIError
+from .acrin_timing import require_visible_registration
 from .adjudication import AdjudicationInput, MultiRaterStore, MultiRaterSubmissionInput
 from .blind_review import review_material, validate_reference
 from .consensus_metrics import compute_case_longitudinal_dynamics, compute_run_consensus_metrics
-from .engine import execute, route_case, WorkflowCancelled, WorkflowError
+from .engine import execute, freeze_context, route_case, WorkflowCancelled, WorkflowError
 from .agent_settings import SettingsService
 from .import_service import ImportPreviews
 from .schemas import ResearchCase, RunRequest
@@ -25,7 +26,7 @@ from .persistence.contracts import ResearchRepository
 from .evaluation import AnnotationStore, BlindAnnotationInput, evaluate_library
 from .media_store import MediaAttachmentStore
 from .orchestration import OrchestrationStudio
-from .temporal_audit import audit_temporal_boundary
+from .workbench_audit import audit_workbench_report
 from .workflow_designer import (
     design_medical_workflow,
     evaluate_ablation_matrix,
@@ -54,7 +55,11 @@ class ResearchService:
         self.imports = ImportPreviews(self.store)
         self.media = MediaAttachmentStore(output_dir / "media")
         self.annotations = AnnotationStore(output_dir / "annotations.json")
-        self.review_panel = MultiRaterStore(output_dir / "multi_rater_reviews.json")
+        try:
+            self._review_panel = MultiRaterStore(output_dir / "multi_rater_reviews.json")
+        except (ValueError, OSError):
+            # Keep the failure latched until restart, even if the file disappears during repair.
+            self._review_panel = None
         self.settings = settings if settings is not None else SettingsService()
         self.event_delay = max(0, min(event_delay, 2))
         self.run_timeout_seconds = max(0.01, min(run_timeout_seconds, 600))
@@ -146,6 +151,7 @@ class ResearchService:
 
     def annotation_tasks(self) -> list[dict]:
         references = self.annotations.map_all()
+        panel = self.review_panel
         tasks = []
         for case in self.store.cases():
             for event in case["timeline"]:
@@ -174,12 +180,19 @@ class ResearchService:
     def delete_annotation(self, scenario_id: str, annotator_id: str | None = None) -> dict:
         return self.annotations.delete(scenario_id, annotator_id)
 
+    @property
+    def review_panel(self) -> MultiRaterStore:
+        if self._review_panel is None:
+            raise APIError(503, "REVIEW_PANEL_UNAVAILABLE", "多人盲标原件无法核验，请核对原件或恢复备份后重启服务。")
+        return self._review_panel
+
     def review_panel_tasks(self, annotator_id: str | None = None) -> list[dict]:
+        panel = self.review_panel
         tasks = []
         for case in self.store.cases():
             for event in case["timeline"]:
                 scenario_id = f"{case['case_id']}:v{case['version']}:{event['event_id']}"
-                status = self.review_panel.scenario_rater_status(scenario_id, annotator_id)
+                status = panel.scenario_rater_status(scenario_id, annotator_id)
                 tasks.append({
                     "scenario_id": scenario_id,
                     "case_id": case["case_id"],
@@ -227,9 +240,10 @@ class ResearchService:
         return self.review_panel.export_adjudication_jsonl()
 
     def temporal_audit_run(self, run_id: str) -> dict:
-        rep = self.report(run_id)
-        original = ResearchCase.model_validate(self.store.case(rep["case_id"], rep["case_version"]))
-        return audit_temporal_boundary(original, rep)
+        report = self.report(run_id)
+        request, _ = self.store.run_input(run_id)
+        original = ResearchCase.model_validate(self.store.case(request["case_id"], request["case_version"]))
+        return audit_workbench_report(original, report, run_id=run_id, trigger_event_id=request["trigger_event_id"])
 
     def consensus_metrics_run(self, run_id: str) -> dict:
         return compute_run_consensus_metrics(self.report(run_id))
@@ -275,9 +289,17 @@ class ResearchService:
         case = ResearchCase.model_validate(self.store.case(payload["case_id"], payload["case_version"]))
         if payload["trigger_event_id"] not in {event.event_id for event in case.timeline}:
             raise APIError(404, "EVENT_NOT_FOUND", "该触发事件不属于所选病例版本。")
+        # A stored report contains the case-level demographics, including A0 entry age.
+        try:
+            require_visible_registration(case, request.trigger_event_id)
+        except ValueError as exc:
+            raise APIError(422, "REGISTRATION_NOT_VISIBLE", str(exc)) from None
+        # Keep the full source in the case store for independent audit. The run
+        # input and the worker must both receive only the selected cutoff.
+        frozen = freeze_context(case, request.trigger_event_id)
         # Freeze provider configuration before accepting a run; later settings edits
         # must not change the model midway through one experiment.
-        selected = route_case(case, request.trigger_event_id, request.routing_mode)["selected_agents"]
+        selected = route_case(frozen, request.trigger_event_id, request.routing_mode)["selected_agents"]
         generator = self.settings.make_generator(selected_agents=selected) if payload["mode"] == "llm" else None
         with self._lock:
             if self._closed:
@@ -295,10 +317,10 @@ class ResearchService:
                         "cancel_requested": False, "completed_nodes": [], "running_nodes": [],
                         "pending_nodes": [], "metrics": empty_metrics(), "error": None,
                         "model_configuration": generator.configuration_snapshot if generator is not None else []}
-            self.store.create_run(snapshot, payload, json_model(case))
+            self.store.create_run(snapshot, payload, json_model(frozen))
             self._cancels[run_id] = Event()
             self._emit(run_id, "run.created", "QUEUED", {"case_version": payload["case_version"]})
-            self._pool.submit(self._execute, run_id, case, request, generator)
+            self._pool.submit(self._execute, run_id, frozen, request, generator)
             return self.store.run(run_id)
 
     @staticmethod

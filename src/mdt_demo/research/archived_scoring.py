@@ -1,9 +1,11 @@
 """Offline scoring of recorded LLM matrices against a separate reference export."""
 
 from collections import Counter
+from collections.abc import Sequence
 import hashlib
 import json
 from pathlib import Path
+import re
 
 from pydantic import ValidationError
 
@@ -12,15 +14,16 @@ from .cohort_freeze import inside_frozen_cohort, replay_frozen_split
 from .cohort_split import scenario_manifest_lines
 from .engine import WorkflowError, _review_input, detect_conflicts, freeze_context, route_case, source_conflicts
 from .experiments import SCENARIO_ID, digest, export_paper_artifacts, load_cases, parse_annotations_text
-from .llm_benchmark import _extract_conflict_keys, _plurality
-from .schemas import ResearchCase
+from .llm_benchmark import TRAJECTORY_SETTINGS, _extract_conflict_keys, _plurality, aggregate_usage_meters
+from .provider_config import canonical_url
+from .schemas import ROLES, ResearchCase
 
 
 def _unique_archive_keys(pairs):
     result = {}
     for key, value in pairs:
         if key in result:
-            raise ValueError(f"归档 JSON 含有重复键 {key!r}。")
+            raise ValueError("归档 JSON 含有重复键。")
         result[key] = value
     return result
 
@@ -32,6 +35,8 @@ def _original_cases(dataset, matrices, frozen_cohort, inputs):
         if frozen_cohort is None:
             raise ValueError("这份旧归档需用 --frozen-cohort 和原始 --cohort-input 复核冻结材料。")
         cases, manifest, rows = replay_frozen_split(frozen_cohort, inputs, dataset.get("split_filter"))
+        if "scenario_filter" in dataset:
+            rows = [row for row in rows if row["scenario_id"] in matrices]
         manifest_hash = hashlib.sha256((frozen_cohort / "dataset_manifest.json").read_bytes()).hexdigest()
         selected_hash = hashlib.sha256("".join(scenario_manifest_lines(rows)).encode()).hexdigest()
         if (manifest_hash != dataset.get("dataset_manifest_sha256")
@@ -52,7 +57,10 @@ def _original_cases(dataset, matrices, frozen_cohort, inputs):
         if type(limit) is not int or limit < 1:
             raise ValueError("旧归档缺少有效的病例上限。")
         cases, summary = load_cases(source, inputs[0] if inputs else None, limit)
-        if summary != dataset:
+        source_summary = {key: value for key, value in dataset.items() if key not in {
+            "scenario_filter", "selected_scenario_count", "split_filter",
+        }}
+        if summary != source_summary:
             raise ValueError("重建的病例来源、版本或文件指纹与归档不符。")
     return {(case.case_id, case.version): case for case in cases}
 
@@ -85,7 +93,7 @@ def derive_evidence_ablation_row(matrix: dict) -> dict:
         return {**row, "reason": "missing_frozen_gate_input"}
 
     selected = route_case(frozen, trigger_id, routing_mode="event")["selected_agents"]
-    recorded_selected = b3.get("selected_agents") or report.get("routing", {}).get("selected_agents")
+    recorded_selected = b3.get("selected_agents") or (report.get("routing") or {}).get("selected_agents")
     discussions = report.get("discussion_records", [])
     if (recorded_selected != selected or not isinstance(discussions, list)
             or any(not isinstance(record, dict) or "after" not in record for record in discussions)):
@@ -164,12 +172,65 @@ def derive_evidence_ablation_row(matrix: dict) -> dict:
     }
 
 
-def score_llm_archive(archive_path: Path, annotations_path: Path, output_dir: Path, *,
-                      frozen_cohort: Path | None = None, cohort_inputs: list[Path] | None = None,
-                      include_evidence_ablation: bool = False) -> dict:
-    """Validate cutoffs and references before emitting the four deterministic paper artifacts."""
-    archive_bytes = archive_path.read_bytes()
-    archive = json.loads(archive_bytes, object_pairs_hook=_unique_archive_keys)
+_PAPER_FILES = ("scores.csv", "error_analysis.csv", "ablation_table.tex", "statistics_summary.json")
+_MODEL_FIELDS = ("model", "provider", "base_url", "response_format_mode", "thinking_mode", "prompt_version",
+                 "temperature", "max_output_tokens_per_request", "timeout_seconds", "transport_retries")
+_ROLE_FIELDS = (*_MODEL_FIELDS, "max_output_tokens")
+_USAGE_FIELDS = (*aggregate_usage_meters([]), "wall_clock_ms")
+_SOURCE_FIELDS = ("protocol_version", "batch_status", "plan_sha256", "code_commit", *_MODEL_FIELDS,
+                  "repeat_index", "rule_hints_mode", "interleave_methods", "interleave_seed", "heterogeneous_roles")
+
+
+def _scalars(record, fields):
+    """Only copy scalar metadata; archives can contain provider payloads in unrelated fields."""
+    return {key: record[key] for key in fields if key in record and
+            (record[key] is None or type(record[key]) in (bool, int, float, str))}
+
+
+def _archive_metadata(archive):
+    fields = _scalars(archive, _SOURCE_FIELDS)
+    for alias in ("max_tokens", "max_output_tokens"):
+        if alias in archive:
+            limit = archive[alias]
+            if type(limit) is not int or fields.setdefault("max_output_tokens_per_request", limit) != limit:
+                raise ValueError("归档的输出 token 上限不一致。")
+    dataset = archive["dataset"]
+    fields["dataset"] = _scalars(dataset, (
+        "source", "split_filter", "dataset_version", "batch_id", "mapping_version", "source_name",
+        "artifact_name", "artifact_sha256", "byte_count", "requested_limit", "case_count", "event_count",
+        "unplaced_count", "rejected_count", "dataset_manifest_sha256", "scenario_manifest_sha256",
+        "selected_scenario_manifest_sha256", "selected_scenario_count", "selected_family_count",
+        "cohort_scenario_count", "cohort_family_count",
+    ))
+    if "scenario_filter" in dataset:
+        fields["dataset"]["scenario_filter"] = dataset["scenario_filter"]
+    for key, container, dest in (("implementation_sha256", archive, fields),
+                                 ("source_sha256", dataset, fields["dataset"])):
+        if key in container and isinstance(container[key], dict):
+            dest[key] = {name: sha for name, sha in container[key].items()
+                         if isinstance(sha, str) and len(sha) == 64 and all(c in "0123456789abcdef" for c in sha)}
+    if "suite_metrics" in archive:
+        if not isinstance(archive["suite_metrics"], dict):
+            raise ValueError("归档用量记录无效。")
+        fields["suite_metrics"] = {k: v for k, v in archive["suite_metrics"].items() if k in _USAGE_FIELDS
+                                   and (v is None or type(v) in (int, float))}
+    if "role_models" in archive:
+        roles = archive["role_models"]
+        if not isinstance(roles, dict) or any(role not in (*ROLES, "general_reviewer") or not isinstance(cfg, dict)
+                                              for role, cfg in roles.items()):
+            raise ValueError("归档角色模型配置无效。")
+        fields["role_models"] = {role: _scalars(config, _ROLE_FIELDS) for role, config in roles.items()}
+    for config in (fields, *fields.get("role_models", {}).values()):
+        if config.get("base_url") is not None:
+            if not isinstance(config["base_url"], str):
+                raise ValueError("归档的模型服务地址无效。")
+            canonical_url(config["base_url"])
+    return fields
+
+
+def _read_archive(path, include_evidence_ablation):
+    raw = path.read_bytes()
+    archive = json.loads(raw, object_pairs_hook=_unique_archive_keys)
     if not isinstance(archive, dict) or archive.get("protocol_version") not in {
         "llm-paired-batch-v1", "llm-paired-batch-v2",
     }:
@@ -177,58 +238,214 @@ def score_llm_archive(archive_path: Path, annotations_path: Path, output_dir: Pa
     matrices = archive.get("matrices")
     dataset = archive.get("dataset")
     if (not isinstance(matrices, dict) or not matrices or not all(isinstance(m, dict) for m in matrices.values())
-            or archive.get("scenario_count") != len(matrices) or not isinstance(dataset, dict)
+            or type(archive.get("scenario_count")) is not int or archive["scenario_count"] != len(matrices)
+            or not isinstance(dataset, dict) or type(dataset.get("selected_scenario_count", 0)) is not int
             or dataset.get("selected_scenario_count", len(matrices)) != len(matrices)):
         raise ValueError("归档的计划截点数、结果矩阵或队列记录不完整。")
-    if archive.get("batch_status", "completed") not in {"completed", "completed_with_failures"}:
+    legacy = archive["protocol_version"] == "llm-paired-batch-v1"
+    if archive.get("batch_status", "completed" if legacy else None) not in {"completed", "completed_with_failures"}:
         raise ValueError("归档尚有未到达终态的计划轨迹，请先恢复批次。")
-    if include_evidence_ablation and (
-        dataset.get("split_filter") == "test"
-        or (dataset.get("source") == "frozen_cohort" and dataset.get("split_filter") != "dev")
-    ):
-        raise ValueError("A5 证据消融只允许对冻结队列的 dev 划分评分。")
-
-    embedded = all("frozen_case" in m for m in matrices.values())
-    if embedded:
-        if frozen_cohort or cohort_inputs:
-            raise ValueError("该归档已保存每个截点的冻结病例，无需另外传入来源文件。")
-        cases = {}
-    else:
-        if archive["protocol_version"] != "llm-paired-batch-v1" or any("frozen_case" in m for m in matrices.values()):
-            raise ValueError("归档缺失部分或全部计划截点的冻结材料。")
-        cases = _original_cases(dataset, matrices, frozen_cohort, cohort_inputs or [])
-
-    family_map = {}
-    execution_source = archive.get("execution_source", "unknown")
-    if execution_source not in {"provider_http", "injected_transport", "unknown"}:
+    if archive.get("execution_mode", "llm" if legacy else None) != "llm":
+        raise ValueError("归档执行模式必须为 llm。")
+    source = archive.get("execution_source", "unknown")
+    if source not in {"provider_http", "injected_transport", "unknown"}:
         raise ValueError("归档的模型执行来源未知。")
+    split_filter = dataset.get("split_filter")
+    if archive.get("rule_hints_mode", "on") not in ("on", "off") or type(archive.get("interleave_methods", False)) is not bool:
+        raise ValueError("归档的规则提示或交错设置无效。")
+    if include_evidence_ablation and dataset.get("source") == "frozen_cohort" and split_filter != "dev":
+        raise ValueError("A5 证据消融只允许对冻结队列的 dev 划分评分。")
+    if "scenario_filter" in dataset:
+        wanted = dataset["scenario_filter"]
+        if (not isinstance(wanted, list) or not all(isinstance(sid, str) for sid in wanted)
+                or len(wanted) != len(matrices) or set(wanted) != matrices.keys()):
+            raise ValueError("归档的筛选截点与结果索引不一致。")
+    planned = {}
+    if "scenarios" in archive:
+        rows = archive["scenarios"]
+        if not isinstance(rows, list) or not all(isinstance(row, dict) and isinstance(row.get("scenario_id"), str)
+                                                 for row in rows):
+            raise ValueError("归档的截点清单无效。")
+        planned = {row["scenario_id"]: row for row in rows}
+        if len(rows) != len(matrices) or planned.keys() != matrices.keys():
+            raise ValueError("归档的截点清单与结果索引不一致。")
     for sid, matrix in matrices.items():
         match = SCENARIO_ID.fullmatch(sid)
         if not match:
-            raise ValueError(f"归档场景编号无效：{sid}。")
+            raise ValueError("归档场景编号无效。")
         case_id, version, trigger = match.groups()
-        revision = (case_id, int(version))
-        if (matrix.get("case_id"), matrix.get("case_version"), matrix.get("trigger_event_id")) != (*revision, trigger):
+        if (matrix.get("case_id"), matrix.get("case_version"), matrix.get("trigger_event_id")) != (
+                case_id, int(version), trigger):
             raise ValueError(f"{sid} 的矩阵身份与归档索引不一致。")
-        if (matrix.get("execution_mode") != "llm" or archive.get("execution_mode", "llm") != "llm"
-                or matrix.get("execution_source", execution_source) != execution_source):
+        if matrix.get("execution_mode") != "llm" or matrix.get("execution_source", source) != source:
             raise ValueError(f"{sid} 的执行来源与归档不一致。")
-        matrix["execution_source"] = execution_source
-        if embedded:
-            try:
-                frozen = ResearchCase.model_validate(matrix["frozen_case"])
-            except ValidationError:
-                raise ValueError(f"{sid} 的冻结病例格式无效。") from None
-            if (frozen.case_id, frozen.version, frozen.timeline[-1].event_id) != (*revision, trigger):
-                raise ValueError(f"{sid} 的冻结病例身份或截点不符。")
-            if digest(frozen.model_dump(mode="json")) != matrix.get("frozen_input_sha256"):
-                raise ValueError(f"{sid} 的冻结输入指纹不符。")
-            if revision not in cases or len(cases[revision].timeline) < len(frozen.timeline):
-                cases[revision] = frozen
-        family = matrix.get("case_family_id", case_id)
-        if not isinstance(family, str) or not family or family_map.setdefault(case_id, family) != family:
-            raise ValueError(f"{sid} 的病例族定义不一致。")
+        matrix["execution_source"] = source
+        plan_row = planned.get(sid, {})
+        for key in ("case_id", "case_version", "trigger_event_id", "case_family_id", "frozen_input_sha256",
+                    "trajectory_execution_order"):
+            if key in plan_row and key in matrix and matrix[key] != plan_row[key]:
+                raise ValueError(f"{sid} 的矩阵与同一病例版本的计划信息不一致。")
+        for key in ("rule_hints_mode", "interleave_methods", "interleave_seed", "heterogeneous_roles"):
+            if key in archive and key in matrix and matrix[key] != archive[key]:
+                raise ValueError(f"{sid} 的矩阵与归档实验设置不一致。")
+        if "trajectory_execution_order" in matrix:
+            order = matrix["trajectory_execution_order"]
+            if (not isinstance(order, list) or not all(isinstance(tid, str) for tid in order)
+                    or sorted(order) != sorted(TRAJECTORY_SETTINGS)):
+                raise ValueError(f"{sid} 的轨迹执行顺序无效。")
+        splits = [split_filter, matrix.get("split"), plan_row.get("split")]
+        if "test" in splits:
+            raise ValueError("test 留出集已封存，只能对 dev 或未划分材料评分。")
+        if any(split not in (None, "unspecified", "dev") for split in splits):
+            raise ValueError("归档的队列划分无效。")
+        matrix["split"] = "dev" if "dev" in splits else "unspecified"
 
+    entry = {**_archive_metadata(archive), "results_sha256": hashlib.sha256(raw).hexdigest(),
+             "scenario_ids": sorted(matrices), "execution_source": source}
+    return archive, entry
+
+
+def _merge_settings(entry):
+    settings = {key: entry.get(key) for key in _MODEL_FIELDS}
+    settings.update(provider=entry.get("provider", "openai-compatible"), transport_retries=entry.get("transport_retries", 1),
+                    repeat_index=entry.get("repeat_index", 1), execution_source=entry["execution_source"],
+                    rule_hints_mode=entry.get("rule_hints_mode", "on"), role_models=entry.get("role_models", {}),
+                    interleave_methods=entry.get("interleave_methods", False))
+    if settings["interleave_methods"]:
+        settings["interleave_seed"] = entry.get("interleave_seed", 2026)
+    return settings
+
+
+def _merge_provenance(entries):
+    if len(entries) == 1:
+        entry, = entries
+        archive = {key: value for key, value in entry.items()
+                   if key not in {"scenario_ids", "execution_source", "results_sha256"}}
+        return {"archive": archive, "results_sha256": entry["results_sha256"]}
+
+    shared = _merge_settings(entries[0])
+    statuses = [entry.get("batch_status", "completed") for entry in entries]
+    datasets = [entry["dataset"] for entry in entries]
+    shared_dataset = {key: value for key, value in datasets[0].items()
+                      if key in {"source", "split_filter", "dataset_manifest_sha256", "scenario_manifest_sha256"}
+                      and all(dataset.get(key) == value for dataset in datasets[1:])}
+    meters = [entry.get("suite_metrics", {}) for entry in entries]
+    required = aggregate_usage_meters([])
+    # Legacy files can omit the entire batch meter. Their unrecorded cost is unknown.
+    if all(all(key in row and (row[key] is not None or key in ("prompt_tokens", "completion_tokens"))
+               for key in required) for row in meters):
+        usage = aggregate_usage_meters(meters)
+    else:
+        usage = {key: sum(row[key] for row in meters) if all(row.get(key) is not None for row in meters)
+                 else None for key in required}
+    walls = [row.get("wall_clock_ms") for row in meters]
+    usage["wall_clock_ms"] = round(sum(walls), 2) if all(v is not None for v in walls) else None
+    return {
+        "archive": {**shared, "dataset": shared_dataset, "suite_metrics": usage,
+                    "scenario_count": sum(len(entry["scenario_ids"]) for entry in entries),
+                    "batch_status": "completed_with_failures" if "completed_with_failures" in statuses else "completed"},
+        "merged_archive_count": len(entries), "archives": entries,
+        "results_sha256": digest([entry["results_sha256"] for entry in entries]),
+    }
+
+
+def _pilot_binding(path: Path, entries: list[dict], reference_sha: str, selected: dict) -> dict:
+    """Bind the already loaded scoring inputs to one audited development plan."""
+    plan = json.loads(path.read_bytes(), object_pairs_hook=_unique_archive_keys)
+    if not isinstance(plan, dict) or plan.get("protocol_version") != "mdt-g05-planning-v1":
+        raise ValueError("请提供 G05 先导计划。")
+    gate = plan.pop("unseal_gate", None)
+    plan_sha = digest(plan)
+    if not isinstance(gate, dict) or gate.get("pilot_plan_sha256") != plan_sha:
+        raise ValueError("G05 先导计划内容与指纹不符。")
+    replay = plan.get("review_replay")
+    report_sha = replay.get("agreement_report_sha256") if isinstance(replay, dict) else None
+    if not isinstance(report_sha, str) or not re.fullmatch(r"[a-f0-9]{64}", report_sha):
+        raise ValueError("请先使用独立留存的一致性报告摘要复核整批盲标原件。")
+    if reference_sha != plan.get("annotations_sha256") or reference_sha != replay.get("consensus_sha256"):
+        raise ValueError("评分共识与 G05 原件复核所用的文件不一致。")
+    sources = plan.get("source_archives")
+    if (not isinstance(sources, list) or not all(isinstance(source, dict) for source in sources)
+            or [source.get("sha256") for source in sources] != [entry["results_sha256"] for entry in entries]):
+        raise ValueError("归档文件或顺序与 G05 先导计划不一致。")
+    count = sum(len(entry["scenario_ids"]) for entry in entries)
+    if (any(entry["dataset"].get("split_filter") != "dev" for entry in entries)
+            or plan.get("test_scenarios_evaluated") != 0 or plan.get("scenario_count") != count
+            or plan.get("annotated_scenarios") != count or len(selected) != count
+            or any(not row.get("input_sha256") for row in selected.values())):
+        raise ValueError("G05 绑定评分要求每个开发截点均具有材料指纹已核对的参考。")
+    if not plan.get("latest_trajectory_count") or plan.get("temporal_audit_passed") != plan["latest_trajectory_count"]:
+        raise ValueError("G05 开发轨迹尚未全部通过时序复核。")
+    return {"pilot_plan_sha256": plan_sha, "agreement_report_sha256": report_sha}
+
+
+def score_llm_archive(archive_path: Path | Sequence[Path], annotations_path: Path, output_dir: Path, *,
+                      frozen_cohort: Path | None = None, cohort_inputs: list[Path] | None = None,
+                      include_evidence_ablation: bool = False, full_repro_pack: bool = False,
+                      pilot_plan_path: Path | None = None) -> dict:
+    """Validate each source batch and score compatible disjoint cutoffs offline."""
+    archive_paths = [archive_path] if isinstance(archive_path, Path) else list(archive_path)
+    if not archive_paths:
+        raise ValueError("至少需要一份配对批次归档。")
+    targets = _PAPER_FILES
+    if full_repro_pack:
+        from .archived_pack import FULL_PACK_FILES, export_full_archive_pack
+        targets = FULL_PACK_FILES
+    protected = {p.resolve() for p in (*archive_paths, annotations_path, *(cohort_inputs or []))}
+    if pilot_plan_path is not None:
+        protected.add(pilot_plan_path.resolve())
+    if inside_frozen_cohort(output_dir) or any((output_dir / n).resolve() in protected or
+                                               inside_frozen_cohort((output_dir / n).resolve().parent) for n in targets):
+        raise ValueError("评分输出目录与冻结队列或输入文件冲突。")
+
+    matrices, family_map, cases, originals = {}, {}, {}, {}
+    entries, splits, manifests = [], set(), set()
+    for path in archive_paths:
+        archive, entry = _read_archive(path, include_evidence_ablation)
+        dataset, batch = archive["dataset"], archive["matrices"]
+        if matrices.keys() & batch.keys():
+            raise ValueError("归档间含重复截点。")
+        if entries and _merge_settings(entries[0]) != _merge_settings(entry):
+            raise ValueError("归档的执行来源、模型或实验配置不一致。")
+        splits.update(m["split"] for m in batch.values())
+        if dataset.get("source") == "frozen_cohort" and dataset.get("dataset_manifest_sha256"):
+            manifests.add(dataset["dataset_manifest_sha256"])
+        if len(splits) > 1 or len(manifests) > 1:
+            raise ValueError("归档的队列划分或冻结清单不一致。")
+
+        embedded = all("frozen_case" in matrix for matrix in batch.values())
+        if not embedded:
+            if archive["protocol_version"] != "llm-paired-batch-v1" or any("frozen_case" in m for m in batch.values()):
+                raise ValueError("归档缺失部分或全部计划截点的冻结材料。")
+            reconstructed = _original_cases(dataset, batch, frozen_cohort, cohort_inputs or [])
+            for revision, case in reconstructed.items():
+                if revision in originals and digest(originals[revision].model_dump(mode="json")) != digest(case.model_dump(mode="json")):
+                    raise ValueError("归档间同一病例版本的来源材料不一致。")
+                originals[revision] = case
+
+        for sid, matrix in batch.items():
+            case_id, version, trigger = matrix["case_id"], matrix["case_version"], matrix["trigger_event_id"]
+            family = matrix.get("case_family_id", case_id)
+            if not isinstance(family, str) or not family or family_map.setdefault(case_id, family) != family:
+                raise ValueError(f"{sid} 的病例族定义不一致。")
+            if embedded:
+                try:
+                    frozen = ResearchCase.model_validate(matrix["frozen_case"])
+                except ValidationError:
+                    raise ValueError(f"{sid} 的冻结病例格式无效。") from None
+                if (frozen.case_id, frozen.version, frozen.timeline[-1].event_id) != (case_id, version, trigger):
+                    raise ValueError(f"{sid} 的冻结病例身份或截点不符。")
+                if digest(frozen.model_dump(mode="json")) != matrix.get("frozen_input_sha256"):
+                    raise ValueError(f"{sid} 的冻结输入指纹不符。")
+                revision = case_id, version
+                if revision not in cases or len(cases[revision].timeline) < len(frozen.timeline):
+                    cases[revision] = frozen
+        matrices.update(batch)
+        entries.append(entry)
+    if (frozen_cohort or cohort_inputs) and not originals:
+        raise ValueError("该归档已保存每个截点的冻结病例，无需另外传入来源文件。")
+    cases.update(originals)
+    execution_source = entries[0]["execution_source"]
     a5_rows = {}
     for sid, matrix in matrices.items():
         case = cases.get((matrix["case_id"], matrix["case_version"]))
@@ -251,19 +468,20 @@ def score_llm_archive(archive_path: Path, annotations_path: Path, output_dir: Pa
     selected = {sid: item for sid, item in annotations.items() if sid in matrices}
     if not selected:
         raise ValueError("独立标注文件中没有与本批次匹配的截点。")
+    reference_sha = hashlib.sha256(reference_bytes).hexdigest()
+    binding = {}
+    if pilot_plan_path is not None:
+        binding = _pilot_binding(pilot_plan_path, entries, reference_sha, selected)
     scores = evaluation.evaluate_library(
         list(cases.values()), annotations=selected, matrices=matrices, case_family_map=family_map,
         trigger_scope="archived",
         evidence_ablation_decisions={sid: row["final_decision"] for sid, row in a5_rows.items()},
     )
-    source_fields = ("protocol_version", "batch_status", "plan_sha256", "code_commit", "implementation_sha256",
-                     "model", "provider", "base_url", "response_format_mode", "thinking_mode", "prompt_version",
-                     "max_output_tokens_per_request", "temperature", "dataset", "suite_metrics")
     provenance = {
-        "archive": {key: archive[key] for key in source_fields if key in archive},
+        **_merge_provenance(entries),
         "execution_source": execution_source,
-        "results_sha256": hashlib.sha256(archive_bytes).hexdigest(),
-        "annotations_sha256": hashlib.sha256(reference_bytes).hexdigest(),
+        **binding,
+        "annotations_sha256": reference_sha,
         "scored_annotations_sha256": digest(selected),
         "annotations_outside_scope": len(annotations) - len(selected),
         "annotations_with_input_sha256": sum(item["input_sha256"] is not None for item in selected.values()),
@@ -287,13 +505,16 @@ def score_llm_archive(archive_path: Path, annotations_path: Path, output_dir: Pa
             "conflict_divergences": sum(row["conflict_fact_keys_diverged"] for row in a5_rows.values()),
             "accepted_without_evidence_check": sum(row["accepted_without_evidence_check"] for row in a5_rows.values()),
         }
-    targets = ("scores.csv", "error_analysis.csv", "ablation_table.tex", "statistics_summary.json")
-    if inside_frozen_cohort(output_dir) or {archive_path.resolve(), annotations_path.resolve()}.intersection(
-        (output_dir / name).resolve() for name in targets
-    ):
-        raise ValueError("评分输出目录与冻结队列或输入文件冲突。")
     output_dir.mkdir(parents=True, exist_ok=True)
-    paper_files = export_paper_artifacts(output_dir, scores, provenance)
+    if full_repro_pack:
+        paper_files = export_full_archive_pack(
+            output_dir, scores, provenance, cases=cases, matrices=matrices, archive_entries=entries,
+            archive_paths=archive_paths, annotations_path=annotations_path, frozen_cohort=frozen_cohort,
+            pilot_plan_path=pilot_plan_path,
+            cohort_inputs=cohort_inputs or [], include_evidence_ablation=include_evidence_ablation,
+        )
+    else:
+        paper_files = export_paper_artifacts(output_dir, scores, provenance)
     return {
         "output_dir": str(output_dir), "scenario_count": scores["scenario_count"],
         "family_count": scores["family_count"], "annotated_scenario_count": len(selected),

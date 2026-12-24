@@ -332,6 +332,25 @@ def test_explicit_empty_conflicts_filter_decision_disagreement_and_count_unexpec
     )
 
 
+@pytest.mark.parametrize("reference,scored", [([], True), (["progression_confirmed"], False), (None, False)])
+def test_unexpected_conflict_pair_uses_same_denominator_for_metrics_and_errors(reference, scored):
+    case = seed_cases()[2]
+    matrices = archived_scenarios((case, "E004"))
+    sid, matrix = next(iter(matrices.items()))
+    # A legacy archive can carry a pair independently of the unresolved fact readout.
+    method = by_method(matrix)
+    method["conflict_fact_keys"] = reference or []
+    method["conflict_evidence_pairs"] = ["E003:progression_confirmed|E002:progression_confirmed"]
+    result = evaluate_library([case], trigger_scope="archived", matrices=matrices, annotations={
+        sid: {"required_agents": ["oncology"], "expected_decision": DEFER, "expected_conflicts": reference},
+    })
+    summary = by_method(result)
+    assert summary["conflict_pair_scored_scenarios"] == int(scored)
+    assert summary["conflict_pair_exact_match_rate"] == (0 if scored else None)
+    assert any("conflict_mismatch" in row["error_types"] for row in result["error_analysis"]
+               if row["method_id"] == "B3") is scored
+
+
 def test_discussion_resolves_decision_disagreement_but_preserves_source_conflicts():
     imaging, _, progression = seed_cases()
     matrices = archived_scenarios((imaging, "E002"), (progression, "E004"))

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from collections.abc import Sequence
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -50,8 +51,10 @@ def build_repro_pack(
     case_family_map: dict[str, str] | None = None,
     frozen_cohort: Path | None = None,
     cohort_inputs: list[Path] | None = None,
-    llm_archive: Path | None = None,
+    llm_archive: Path | Sequence[Path] | None = None,
     include_evidence_ablation: bool = False,
+    full_repro_pack: bool = False,
+    pilot_plan_path: Path | None = None,
 ) -> dict:
     if llm_archive is not None:
         if annotations_path is None:
@@ -63,7 +66,13 @@ def build_repro_pack(
             llm_archive, annotations_path, output_dir,
             frozen_cohort=frozen_cohort, cohort_inputs=cohort_inputs,
             include_evidence_ablation=include_evidence_ablation,
+            full_repro_pack=full_repro_pack,
+            pilot_plan_path=pilot_plan_path,
         )
+    if pilot_plan_path is not None:
+        raise ValueError("--pilot-plan 需要 --llm-archive。")
+    if full_repro_pack:
+        raise ValueError("--full-repro-pack 需要 --llm-archive。")
     if include_evidence_ablation:
         raise ValueError("--include-evidence-ablation 需要 --llm-archive。")
     if split_filter not in {"all", "dev", "test"}:
@@ -261,7 +270,10 @@ def main() -> int:
     parser.add_argument("--split-filter", choices=["all", "dev", "test"], default="all")
     parser.add_argument("--annotations", type=Path, help="可选：独立盲标 JSON 或仲裁 adjudication.jsonl 文件")
     parser.add_argument("--output-dir", type=Path, required=True)
-    parser.add_argument("--llm-archive", type=Path, help="读取 llm_paired_results.json 与 --annotations 离线评分")
+    parser.add_argument("--llm-archive", type=Path, action="append",
+                        help="读取配对归档与 --annotations 离线评分，可重复传入兼容批次")
+    parser.add_argument("--full-repro-pack", action="store_true", help="为归档评分导出计划 §6.4 的完整九文件复现包")
+    parser.add_argument("--pilot-plan", type=Path, help="按 G05 先导计划校验开发归档、共识及原件复核摘要")
     parser.add_argument("--include-evidence-ablation", action="store_true", help="从归档的脱敏首轮候选离线计算 A5")
     args = parser.parse_args()
 
@@ -277,6 +289,8 @@ def main() -> int:
             split_filter=args.split_filter, freeze_only=args.freeze_only, case_family_map=family_map,
             frozen_cohort=args.frozen_cohort, cohort_inputs=args.cohort_input, llm_archive=args.llm_archive,
             include_evidence_ablation=args.include_evidence_ablation,
+            full_repro_pack=args.full_repro_pack,
+            pilot_plan_path=args.pilot_plan,
         )
     except APIError as exc:
         parser.exit(2, f"{exc.code}: {exc.message}\n")

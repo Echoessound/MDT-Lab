@@ -4,10 +4,21 @@ import sys
 
 import pytest
 
-from mdt_demo.research.blind_csv import load_blind_tasks
+from mdt_demo.research.adjudication import compute_agreement_report, detect_disagreement_types
+from mdt_demo.research.blind_csv import (
+    ADJUDICATION_COLUMNS,
+    BLANK_COLUMNS,
+    build_blind_adjudication_bundle,
+    load_blind_tasks,
+    parse_adjudication_csv,
+    parse_annotator_csv,
+)
+from mdt_demo.research.blind_review import review_material
 from mdt_demo.research.cohort_freeze import manifest_files, prepare_cohort, publish_cohort
 from mdt_demo.research.experiments import load_cases
+from mdt_demo.research.pilot_planning import build_pilot_plan
 from mdt_demo.research.provider import RunLLM
+from mdt_demo.research.seeds import seed_cases
 from scripts import (
     adjudicate_blind_review as adj_cli,
     build_repro_pack as pack,
@@ -44,6 +55,191 @@ def _filled_rows(blank_rows, tasks, annotator_id, *, decision_override=None):
             "rationale": f"{annotator_id} 独立盲审记录。",
         })
     return rows
+
+
+@pytest.fixture
+def two_cutoffs(tmp_path):
+    case = seed_cases()[2]
+    materials = [review_material(case, event) for event in ("E002", "E003")]
+    path = tmp_path / "tasks.jsonl"
+    path.write_text("".join(json.dumps(item) + "\n" for item in materials), encoding="utf-8")
+    tasks = load_blind_tasks(path)
+    blank = [{"scenario_id": sid, "input_sha256": task["input_sha256"]} for sid, task in tasks.items()]
+    return path, _filled_rows(blank, tasks, "A"), _filled_rows(blank, tasks, "B")
+
+
+def test_reference_only_disputes_block_gold_until_independently_resolved(tmp_path, two_cutoffs):
+    tasks, a, b = two_cutoffs
+    files = [tmp_path / "A.csv", tmp_path / "B.csv"]
+    out = tmp_path / "out"
+    _write_csv(files[0], BLANK_COLUMNS, a)
+    _write_csv(files[1], BLANK_COLUMNS, b)
+    assert build_blind_adjudication_bundle(tasks, files, out)["gold_emitted"]
+    b[0]["evidence_ids"] = "E002:imaging_complete"
+    pair = "E002:progression_confirmed|E003:progression_confirmed"
+    b[1]["expected_conflicts"] = json.dumps([pair])
+    _write_csv(files[1], BLANK_COLUMNS, b)
+    result = build_blind_adjudication_bundle(tasks, files, out)
+    assert result["raw_agreement"] == 1
+    assert result["unresolved_dispute_count"] == 2
+    assert not result["gold_emitted"]
+    assert not (out / "adjudication.jsonl").exists()
+    with (out / "adjudication_sheet_blank.csv").open(encoding="utf-8", newline="") as fp:
+        disputed = list(csv.DictReader(fp))
+    assert [r["disagreement_types"] for r in disputed] == ["evidence_ids", "expected_conflicts"]
+    assert f"[conflicts={pair}]" in disputed[1]["rater_summaries"]
+    submitted = [json.loads(line) for line in (out / "annotations.jsonl").read_text().splitlines()]
+    by_sid = {}
+    for row in submitted:
+        by_sid.setdefault(row["scenario_id"], {})[row["annotator_id"]] = row
+    # Web callers retain their original three-dimension agreement queue.
+    assert compute_agreement_report(by_sid, {})["disputed_count"] == 0
+    resolved = tmp_path / "resolved.csv"
+    for idx, row in enumerate(disputed):
+        row.update(adjudicator_id="chair", expected_decision=a[idx]["expected_decision"],
+                   required_agents="oncology;radiology", evidence_ids=a[idx]["evidence_ids"],
+                   missing_fields="pathology_confirmed", adjudication_rationale="复核截点内的两份记录。")
+        _write_csv(resolved, ADJUDICATION_COLUMNS, disputed)
+        result = build_blind_adjudication_bundle(tasks, files, out, adjudication_csv=resolved)
+        assert result["unresolved_dispute_count"] == 1 - idx
+        assert result["gold_emitted"] == (idx == 1)
+    gold = [json.loads(line) for line in (out / "adjudication.jsonl").read_text().splitlines()]
+    assert [r["source_disagreement_types"] for r in gold] == [["evidence_ids"], ["expected_conflicts"]]
+    assert all(r["reference_source"] == "adjudicated_consensus" for r in gold)
+    assert all(r["resolved_from_annotators"] == ["A", "B"] for r in gold)
+    assert gold[0]["evidence_ids"] == [a[0]["evidence_ids"]]
+    assert gold[1]["expected_conflicts"] == []
+
+
+def test_equivalent_sets_and_reversed_pairs_keep_one_original_reference(tmp_path, two_cutoffs):
+    tasks, a, b = two_cutoffs
+    files = [tmp_path / "A.csv", tmp_path / "B.csv"]
+    out = tmp_path / "out"
+    for row in a:
+        row["annotator_id"] = "A,1"  # Preserve the full ID even when it contains a comma.
+    a[0]["expected_conflicts"] = "疾病进展已确认;EGFR"
+    b[0]["expected_conflicts"] = "egfr_status;source_progression_confirmed"
+    a[1]["evidence_ids"] = "E002:progression_confirmed;E003:progression_confirmed"
+    b[1]["evidence_ids"] = "E003:progression_confirmed;E002:progression_confirmed"
+    for path, rows in zip(files, (a, b), strict=True):
+        for row in rows:
+            row["protocol_version"] = "pilot-v2"
+        rows[1]["expected_conflicts"] = json.dumps([rows[1]["evidence_ids"].replace(";", "|")])
+        _write_csv(path, BLANK_COLUMNS, rows)
+    result = build_blind_adjudication_bundle(tasks, list(reversed(files)), out)
+    assert result["disputed_count"] == 0
+    assert json.loads((out / "agreement_report.json").read_text())["protocol_version"] == "pilot-v2"
+    gold = json.loads((out / "adjudication.jsonl").read_text().splitlines()[1])
+    assert gold["reference_source"] == "unanimous_multi_rater"
+    assert gold["resolved_from_annotators"] == ["A,1", "B"]
+    assert gold["annotator_id"] == "A,1,B"
+    assert gold["protocol_version"] == "pilot-v2"
+    assert gold["evidence_ids"] == a[1]["evidence_ids"].split(";")
+    assert gold["expected_conflicts"] == json.loads(a[1]["expected_conflicts"])
+
+
+@pytest.mark.parametrize(("left", "right"), [
+    (["E002:progression_confirmed"], ["E003:progression_confirmed"]),
+    (["E002:progression_confirmed|E003:progression_confirmed"],
+     ["E002:progression_confirmed", "E003:progression_confirmed"]),
+    (["E002:progression_confirmed|E003:progression_confirmed", "E002:imaging_complete|E003:imaging_complete"],
+     ["E002:progression_confirmed|E003:imaging_complete", "E002:imaging_complete|E003:progression_confirmed"]),
+])
+def test_matching_conflict_fact_keys_do_not_hide_distinct_citations_or_pairings(left, right):
+    submissions = [
+        {"expected_decision": "DEFER_DECISION", "required_agents": ["radiology"], "expected_conflicts": items}
+        for items in (left, right)
+    ]
+    assert detect_disagreement_types(submissions, include_reference_disagreements=True) == ["expected_conflicts"]
+
+
+@pytest.mark.parametrize("issue", ["within_file", "between_files", "adjudication_version", "same_person"])
+def test_csv_requires_one_protocol_and_an_independent_chair(tmp_path, two_cutoffs, issue):
+    tasks, a, b = two_cutoffs
+    files = [tmp_path / "A.csv", tmp_path / "B.csv"]
+    out = tmp_path / "out"
+    b[0]["expected_decision"] = "DEFER_DECISION"
+    resolved = tmp_path / "resolved.csv"
+    # Older adjudicator sheets use the original annotator_id and rationale header names.
+    chair = {**a[0], "annotator_id": "chair"}
+    if issue == "within_file":
+        b[1]["protocol_version"] = "pilot-v2"
+    elif issue == "between_files":
+        for row in b:
+            row["protocol_version"] = "pilot-v2"
+    elif issue == "adjudication_version":
+        chair["protocol_version"] = "pilot-v2"
+    else:
+        chair["annotator_id"] = " B "
+    _write_csv(files[0], BLANK_COLUMNS, a)
+    _write_csv(files[1], BLANK_COLUMNS, b)
+    _write_csv(resolved, BLANK_COLUMNS, [chair])
+    with pytest.raises(ValueError, match="不得兼任" if issue == "same_person" else "协议版本"):
+        build_blind_adjudication_bundle(tasks, files, out, adjudication_csv=resolved)
+    assert not out.exists()
+
+
+@pytest.mark.parametrize("parser", [parse_annotator_csv, parse_adjudication_csv])
+@pytest.mark.parametrize(("issue", "message"), [
+    ("missing", "缺少必需列"), ("duplicate", "重复列"), ("empty", "空白"),
+    ("short", "行列数"), ("long", "行列数"), ("bad_quote", "CSV 格式错误"),
+])
+def test_csv_rejects_ambiguous_headers_and_shifted_rows(tmp_path, two_cutoffs, parser, issue, message):
+    tasks, a, _ = two_cutoffs
+    path = tmp_path / "malformed.csv"
+    header = list(BLANK_COLUMNS)
+    row = [a[0][key] for key in header]
+    if issue == "missing":
+        header.remove("expected_conflicts")
+    elif issue == "duplicate":
+        header.append("evidence_ids")
+    elif issue == "empty":
+        header.append("")
+    elif issue == "short":
+        row.pop(6)
+    elif issue == "long":
+        row.append("extra")
+    else:
+        row[-1] = '"unterminated'
+    path.write_text(",".join(header) + "\n" + ",".join(row) + "\n", encoding="utf-8")
+    with pytest.raises(ValueError, match=message):
+        parser(path, load_blind_tasks(tasks))
+
+
+@pytest.mark.parametrize("parser", [parse_annotator_csv, parse_adjudication_csv])
+@pytest.mark.parametrize("entry", [None, 42, False, " ", ["E002:imaging_complete"], {"fact": "egfr"}])
+def test_csv_does_not_coerce_malformed_conflict_entries_to_fact_labels(tmp_path, two_cutoffs, parser, entry):
+    tasks, a, _ = two_cutoffs
+    path = tmp_path / "invalid.csv"
+    a[0]["expected_conflicts"] = json.dumps([entry])
+    _write_csv(path, BLANK_COLUMNS, a)
+    with pytest.raises(ValueError, match="字符串数组"):
+        parser(path, load_blind_tasks(tasks))
+
+
+@pytest.mark.parametrize("parser", [parse_annotator_csv, parse_adjudication_csv])
+def test_csv_checks_both_endpoints_of_conflict_pairs_at_the_cutoff(tmp_path, two_cutoffs, parser):
+    from mdt_demo.api_schemas import APIError
+
+    tasks, a, _ = two_cutoffs
+    path = tmp_path / "future.csv"
+    a[0]["expected_conflicts"] = json.dumps(["E002:progression_confirmed|E003:progression_confirmed"])
+    _write_csv(path, BLANK_COLUMNS, a)
+    with pytest.raises(APIError) as exc:
+        parser(path, load_blind_tasks(tasks))
+    assert exc.value.code == "ANNOTATION_EVIDENCE_OUT_OF_SCOPE"
+
+
+def test_unfinished_adjudication_rows_must_be_wholly_blank_and_unique(tmp_path, two_cutoffs):
+    tasks, a, _ = two_cutoffs
+    path = tmp_path / "resolved.csv"
+    blank = {key: a[0][key] for key in ("scenario_id", "input_sha256")}
+    _write_csv(path, ADJUDICATION_COLUMNS, [blank, blank])
+    with pytest.raises(ValueError, match="重复包含仲裁场景"):
+        parse_adjudication_csv(path, load_blind_tasks(tasks))
+    _write_csv(path, ADJUDICATION_COLUMNS, [{**blank, "required_agents": "oncology"}])
+    with pytest.raises(ValueError, match="缺少 adjudicator_id"):
+        parse_adjudication_csv(path, load_blind_tasks(tasks))
 
 
 def test_blind_csv_validation_rejects_tampered_hashes_future_evidence_and_duplicate_raters(tmp_path):
@@ -166,6 +362,15 @@ def test_dispute_adjudication_and_offline_llm_repro_pack_end_to_end(tmp_path, mo
         "--sleep-seconds", "0", "--output-dir", str(llm_dir),
     ])
     assert batch.main() == 0
+
+    # The same G03 export must preserve both adjudicated and unanimous origins for G05.
+    plan = build_pilot_plan(frozen, [llm_dir / "llm_paired_results.json"], annotations_path=gold_path)
+    assert plan["review_provenance"] == {
+        "consensus_records": len(tasks), "unverified_records": 0, "protocol_count": 1,
+    }
+    assert plan["test_scenarios_evaluated"] == 0
+    assert "reference_consensus_unverified" not in plan["unseal_gate"]["blockers"]
+    assert "simulated_or_unknown_source" in plan["unseal_gate"]["blockers"]
 
     scored_dir = tmp_path / "scored"
     monkeypatch.setattr(sys, "argv", [

@@ -173,3 +173,65 @@ def test_four_unfinished_runs_reject_fifth_without_creating_a_record(tmp_path, m
         # Completed/cancelled runs release capacity for subsequent work.
         replacement = service.start(request())["run_id"]
         assert finish(service, replacement)["status"] == "completed"
+
+
+def test_start_rerun_and_restart_keep_only_frozen_worker_and_run_inputs(tmp_path, monkeypatch):
+    import json
+
+    from mdt_demo.research.engine import freeze_context
+    from mdt_demo.research.seeds import seed_cases
+
+    raw = seed_cases()[2].model_dump(mode="json")
+    raw["case_id"] = "SYN-CUTOFF-ISOLATION"
+    raw["timeline"][2]["event_id"] = "E003_LATER_SAME_DAY"
+    raw["timeline"][3]["event_id"] = "E004_FUTURE_DATE"
+    raw["unplaced_records"] = [{
+        "record_id": "UNDATED_RECORD", "title": "未定位的合成记录",
+        "source": raw["provenance"][0]["source_name"], "source_record_id": "UNDATED_RECORD",
+        "source_record_locator": "synthetic:undated", "source_fields": {"note": "note"},
+        "facts": {"note": "UNDATED_MARKER"},
+    }]
+    original = ResearchCase.model_validate(raw)
+    req = RunRequest(case_id=original.case_id, case_version=original.version, trigger_event_id="E002")
+    frozen = freeze_context(original, req.trigger_event_id).model_dump(mode="json")
+    assert [e["event_id"] for e in frozen["timeline"]] == ["E001", "E002"]
+    assert frozen["unplaced_records"] == []
+    received = {}
+    run_worker = ResearchService._execute
+
+    def observe_worker(self, run_id, case, *args, **kwargs):
+        received[run_id] = case.model_dump(mode="json")
+        return run_worker(self, run_id, case, *args, **kwargs)
+
+    monkeypatch.setattr(ResearchService, "_execute", observe_worker)
+
+    def verify(service, run_id):
+        assert received[run_id] == frozen
+        assert service.store.run_input(run_id) == (req.model_dump(mode="json"), frozen)
+        report = service.report(run_id)
+        assert report["case_snapshot"] == frozen
+        encoded = json.dumps(report)
+        assert all(marker not in encoded for marker in ("E003_LATER_SAME_DAY", "E004_FUTURE_DATE", "UNDATED_MARKER"))
+        assert service.case(original.case_id, original.version) == original.model_dump(mode="json")
+        audit = service.temporal_audit_run(run_id)
+        assert audit["passed"] and audit["excluded_future_event_count"] == 2
+        assert audit["original_unplaced_count"] == 1
+        assert audit["same_day_events_on_cutoff"] == ["E002", "E003_LATER_SAME_DAY"]
+
+    with opened_service(tmp_path) as service:
+        service.store.seed([original.model_dump(mode="json")])
+        first = service.start(req)["run_id"]
+        assert finish(service, first)["status"] == "completed"
+        verify(service, first)
+
+    with opened_service(tmp_path) as restarted:
+        verify(restarted, first)
+        repeated = restarted.rerun(first)
+        assert repeated["source_run_id"] == first and repeated["run_id"] != first
+        second = repeated["run_id"]
+        assert finish(restarted, second)["status"] == "completed"
+        verify(restarted, second)
+
+    with opened_service(tmp_path) as reopened:
+        verify(reopened, first)
+        verify(reopened, second)

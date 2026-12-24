@@ -258,14 +258,31 @@ Agent 群页复用真实 `/cases`、`/runs`、`/audit` 和 `/events`，展示特
 | --- | --- |
 | `GET /api/v2/review-panel/tasks?annotator_id=…` | 返回各截点提交人数、`own_submitted` 与 `adjudicated` 状态，不暴露同行标注内容。 |
 | `GET /api/v2/review-panel/own?scenario_id=…&annotator_id=…` | 仅返回当前标注人本人在该截点的独立初标；无记录返回 `data: null`。 |
-| `PUT / DELETE /api/v2/review-panel/submissions/{scenario_id}` | 按 `annotator_id` 独立保存或撤回初标；复用材料指纹与可见证据范围校验。 |
-| `GET /api/v2/review-panel/agreement` | 计算多标注人三分类原始一致率、Cohen's κ、3×3 混淆矩阵、必要专科平均 Jaccard 与逐专科 κ，并列出争议截点队列。 |
-| `GET / PUT / DELETE /api/v2/review-panel/adjudications/{scenario_id}` | 管理争议截点的共识仲裁定稿；评测接口支持按「仲裁共识 > 多人一致 > 单人标注」自动合并金标准（可通过 `reference_source=single_only` 切换）。 |
-| `GET /api/v2/review-panel/export/annotations.jsonl` | 导出计划书 §6.4 格式的独立初标 JSONL。 |
-| `GET /api/v2/review-panel/export/adjudication.jsonl` | 导出计划书 §6.4 格式的仲裁共识 JSONL（CLI `--annotations` 可直接读取）。 |
-| `GET /api/v2/runs/{run_id}/temporal-audit` | 绕过运行引擎直接从原病例版本重建截点白名单，核查快照时间线、`unplaced_records`、证据注册表、意见引用、同日事件及研究问题未来日期。 |
+| `PUT / DELETE /api/v2/review-panel/submissions/{scenario_id}` | 按 `annotator_id` 保存或撤回，删除时编号放查询参数。同截点的初标及仲裁共用材料指纹和协议。新增、变更或撤回初标会撤销当前裁决。 |
+| `GET /api/v2/review-panel/agreement` | 按初标统计一致性。争议队列比较流程标签、专科、缺项、证据及冲突，逐项返回 `disagreement_types` 和 `submissions_sha256`。 |
+| `GET /api/v2/review-panel/adjudications` | 返回全部当前有效的人工裁决，排除已失效及无法核验初标绑定的历史记录。 |
+| `PUT / DELETE /api/v2/review-panel/adjudications/{scenario_id}` | 至少两份初标存在分歧时才可裁决。仲裁人不得参与该截点初标，须填写理由。提交 `submissions_sha256` 可检查草稿是否过期，初标变化时返回 `409 REVIEW_SUBMISSIONS_CHANGED`。 |
+| `GET /api/v2/review-panel/export/annotations.jsonl` | 下载全库当前初标，每行含 `panel_format_version=2`。同一截点可有多行。 |
+| `GET /api/v2/review-panel/export/adjudication.jsonl` | 仅导出有效的人工裁决，不含多人一致项。五截点开发校准的完整参考见 [G03 工作台复核](G03工作台盲标复核.md)。 |
+| `GET /api/v2/runs/{run_id}/temporal-audit` | 按运行创建时保存的请求选择原病例版本和截点，独立核查快照时间线、`unplaced_records`、证据注册表、意见引用、同日顺序及研究问题未来日期。ACRIN 6668 报告另查登记时点和患者字段。 |
+
+工作台冲突字段 `expected_conflicts` 省略表示未评估，显式 `[]` 表示已确认无冲突。冲突项有分歧时，仲裁省略该字段返回 `422 CONFLICT_REVIEW_REQUIRED`。双方已明确且一致时，裁决其他分歧可沿用原冲突判断。初标摘要包含理由，排除创建和更新时间，列表重排不改变绑定。旧客户端未提交摘要时，服务端只能绑定保存时的初标。
+
+修订已明确评估冲突的初标时，必须再次提交 `expected_conflicts`。修订人工裁决时，如果省略该字段会丢失或改变原裁决的冲突判断，也返回 `422 CONFLICT_REVIEW_REQUIRED`。变更已有裁决的证据集合须提交当前 `submissions_sha256`，缺失时返回 `409 REVIEW_BINDING_REQUIRED`。相同证据的重排无需重新绑定。
+
+启动时若多人原件无法读取、初标结构异常，或同一截点混用材料指纹或协议，多人记录访问和 `merged` 评分返回 `503 REVIEW_PANEL_UNAVAILABLE`。服务保留原件，显式 `single_only` 可用。核对并恢复原件后重启服务。单独一份裁决的绑定失效时，该裁决退出当前列表，其余有效初标仍可复核。
+
+评测默认使用 `merged`。已进入多人流程的截点只采用有效人工裁决或至少两人的一致记录。单份、全撤回和争议未决时均排除，其他截点仍可采用单人参考。显式传 `reference_source=single_only` 可单独复算原单人参考。
 
 一致性响应中的 `rater_pair_agreement` 按固定双人组合返回三分类和逐专科 κ。每个共同标注截点在该组合的混淆矩阵中计一次，行和列依次对应 `annotators` 中的两位标注人。κ 的预期一致率取两位标注人各自类别比例乘积之和。当全队列涉及多个双人组合时，顶层保留按配对次数计算的原始一致率，顶层 `expected_agreement` 和 `cohens_kappa` 为 `null`。固定组合预期一致率等于 1 时，其 κ 也为 `null`。
+
+### 工作台报告重审
+
+重审仅返回本次检查结果，不改写报告、运行日志、历史批次或冻结清单。报告上的运行编号、病例编号、版本或触发事件与已存请求不符时，`run_request_binding` 失败。即使报告改写了截点，返回的 `trigger_event_id`、`cutoff_date` 和可见事件计数仍以原请求为准。
+
+识别到 ACRIN 6668 来源声明后，`audit_version` 增加 `+acrin-registration-v1` 后缀。检查项 `acrin_registration_snapshot` 要求原病例中能定位唯一可靠的 A0 登记，登记同时位于独立重建的白名单和 `freeze_context` 截点内，且报告 `case_snapshot.patient` 与原病例版本逐字段、逐类型一致。登记当天按事件编号排序，排在登记前的截点仍不可见登记。同日多事件另保留 `same_day_ordering_notice` 提示。
+
+以上任一检查失败时，`passed` 为 `false`。每个失败的附加检查在 `leaked_items` 中增加一项，`leaked_count` 等于该数组长度，原有检查和提示保留。该计数包括来源无法核实和快照不一致等情况。它不能证明模型曾收到相关资料，也不能用于统计发生过多少次网络传输。已归档的批次沿用各自的审计版本，复核方法见[资料时点与历史输入](G02资料时点核验.md)。
 
 ## 当前有效事实选择与信息可用时间后续契约说明
 

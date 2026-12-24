@@ -4,16 +4,21 @@ from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Callable
+import hashlib
 import json
+import random
 import time
 from typing import Literal
 
 from pydantic import ValidationError
 
+from .acrin_timing import require_visible_registration
 from .engine import (
     WorkflowError,
     _review_input,
     _verified_references,
+    conflict_evidence_pairs,
+    conflict_fact_keys,
     execute,
     freeze_context,
     route_case,
@@ -28,9 +33,48 @@ from .provider import (
     prompt_version,
 )
 from .provider_config import LLMConfigInput, ProviderError, resolve_addresses
+from .role_models import RoleLLMDispatcher, RoleModel, role_model_metadata
 from .schemas import AgentOutput, ModelInfo, ResearchCase, RunRequest
 from .seeds import seed_cases
 from .temporal_audit import audit_temporal_boundary
+
+RULE_HINT_KEYS = ("required_fields", "required_evidence_ids", "missing_information")
+# B2 uses the B3 trajectory and reads out the pre-gate decision.
+TRAJECTORY_SETTINGS = {
+    "B0": {}, "B1": {"routing": "fixed", "discussion": False}, "B3": {},
+    "A1": {}, "A3": {"routing": "fixed"}, "A4": {"discussion": False},
+}
+
+
+def trajectory_order(case: ResearchCase, trigger_id: str, *, interleave: bool, seed: int, repeat_index: int) -> list[str]:
+    order = list(TRAJECTORY_SETTINGS)
+    if interleave:
+        key = f"{seed}:{repeat_index}:{case.case_id}:v{case.version}:{trigger_id}"
+        random.Random(hashlib.sha256(key.encode("utf-8")).digest()).shuffle(order)
+    return order
+
+
+def rule_hint_settings(mode: str) -> dict:
+    if mode not in ("on", "off"):
+        raise ValueError("rule_hints must be on or off")
+    return {"rule_hints_mode": mode, "withheld_rule_hint_keys": list(RULE_HINT_KEYS) if mode == "off" else []}
+
+
+# Keep the request projection closed to case-level metadata even if a caller adds it.
+_PROMPT_FIELDS = frozenset({
+    "case_id", "case_version", "current_question", "trigger_event", "events", "evidence_registry",
+    "current_facts", "agent_id", "phase", "run_id", "prior_opinion", "peer_opinions", "conflicts",
+    *RULE_HINT_KEYS,
+})
+
+
+def _prompt_context(context: dict, rule_hints: str) -> dict:
+    if context.keys() - _PROMPT_FIELDS:
+        raise ValueError("模型上下文包含未获准的截点外字段。")
+    if rule_hints == "off":
+        return {key: value for key, value in context.items() if key not in RULE_HINT_KEYS}
+    return context
+
 
 G01_SMOKE_SCENARIOS: tuple[tuple[str, str, str], ...] = (
     ("LUNG-SYN-001", "E003", "资料齐备路径（肿瘤+病理）"),
@@ -67,9 +111,13 @@ def aggregate_usage_meters(meters) -> dict:
     }
 
 
-def g01_request_plan() -> dict:
+def g01_request_plan(transport_retries=1, role_models=None) -> dict:
     """Count the bounded HTTP attempts for the three synthetic smoke scenarios."""
     cases = {case.case_id: case for case in seed_cases()}
+
+    def attempts(role):
+        return 1 + (role_models or {}).get(role, {}).get("transport_retries", transport_retries)
+
     scenarios = []
     for case_id, trigger_id, description in G01_SMOKE_SCENARIOS:
         case = cases[case_id]
@@ -78,13 +126,13 @@ def g01_request_plan() -> dict:
             "scenario_id": f"{case_id}:v{case.version}:{trigger_id}",
             "description": description,
             "selected_agents": agents,
-            # One initial and at most one discussion call per role, each with one retry.
-            "max_http_attempts": len(agents) * 2 * 2,
+            # One initial and at most one discussion call per role, including its configured retries.
+            "max_http_attempts": 2 * sum(attempts(role) for role in agents),
         })
     return {
         "scenarios": scenarios,
-        "connection_max_http_attempts": 2,
-        "suite_max_http_attempts": 2 + sum(row["max_http_attempts"] for row in scenarios),
+        "connection_max_http_attempts": attempts("general_reviewer"),
+        "suite_max_http_attempts": attempts("general_reviewer") + sum(row["max_http_attempts"] for row in scenarios),
     }
 
 
@@ -104,12 +152,20 @@ def _plurality(opinions: list[dict]) -> str | None:
 def _extract_conflict_keys(report: dict) -> list[str]:
     """Collect conflict dimensions and the fact keys linked by frozen evidence."""
     conflicts = report.get("unresolved_conflicts", report.get("conflicts", []))
-    fact_keys_by_id = {ref["evidence_id"]: ref["fact_key"] for ref in report.get("evidence_registry", [])}
-    keys = set()
-    for conflict in conflicts:
-        keys.update((conflict.get("fact_key"), conflict.get("dimension")))
-        keys.update(fact_keys_by_id.get(evidence_id) for evidence_id in conflict.get("evidence_ids", []))
-    return sorted(key for key in keys if isinstance(key, str) and key.strip())
+    return conflict_fact_keys(conflicts, report.get("evidence_registry", []))
+
+
+def _conflict_metrics(report):
+    initial = report["conflicts"]
+    unresolved = report["unresolved_conflicts"]
+    return {
+        "initial_conflicts": len(initial),
+        "unresolved_conflicts": len(unresolved),
+        "initial_conflict_fact_keys": conflict_fact_keys(initial, report["evidence_registry"]),
+        "conflict_fact_keys": _extract_conflict_keys(report),
+        "initial_conflict_evidence_pairs": conflict_evidence_pairs(initial),
+        "conflict_evidence_pairs": conflict_evidence_pairs(unresolved),
+    }
 
 
 def _sanitized_config(config: LLMConfigInput, response_format_mode: str) -> dict:
@@ -146,6 +202,8 @@ def _model_input_report(context: dict, opinion: dict | None = None) -> dict:
 
 def _model_context_matches_source(source: ResearchCase, trigger_id: str, context: dict,
                                   opinion: dict | None = None) -> bool:
+    if context.keys() - _PROMPT_FIELDS:
+        return False
     audit = audit_temporal_boundary(source, {**_model_input_report(context, opinion), "trigger_event_id": trigger_id})
     if not audit["passed"]:
         return False
@@ -157,15 +215,18 @@ def _model_context_matches_source(source: ResearchCase, trigger_id: str, context
     allowed_values = {(ref["fact_key"], type(ref["value"]), ref["value"]) for ref in refs}
     allowed_ids = {ref["evidence_id"] for ref in refs}
     return (all((key, type(value), value) in allowed_values for key, value in context["current_facts"].items())
-            and set(context["required_evidence_ids"]) <= allowed_ids
+            and set(context.get("required_evidence_ids", [])) <= allowed_ids
             and all(set(conflict["evidence_ids"]) <= allowed_ids for conflict in context["conflicts"]))
 
 
-def _single_llm_b0(source: ResearchCase, frozen: ResearchCase, trigger_id: str, llm: RunLLM) -> dict:
+def _single_llm_b0(source: ResearchCase, frozen: ResearchCase, trigger_id: str, llm: RunLLM | RoleLLMDispatcher,
+                   *, rule_hints: Literal["on", "off"] = "on") -> dict:
     """Execute one non-specialist B0 LLM call over the exact shared frozen input."""
     started = time.monotonic()
     role = "general_reviewer"
-    context = _review_input(frozen)
+    hint_settings = rule_hint_settings(rule_hints)
+    review_input = _review_input(frozen)
+    context = _prompt_context(review_input, rule_hints)
     conflicts = source_conflicts(frozen, [])
     context.update(
         agent_id=role, phase="initial", run_id="B0_llm",
@@ -212,9 +273,10 @@ def _single_llm_b0(source: ResearchCase, frozen: ResearchCase, trigger_id: str, 
     decision = opinion["decision"] if opinion else None
     report = _model_input_report(context, opinion)
     report.update(initial_opinions=[opinion] if opinion else [], final_decision=decision,
-                  status="completed" if opinion else "failed", unresolved_conflicts=conflicts)
+                  status="completed" if opinion else "failed", conflicts=conflicts, unresolved_conflicts=conflicts)
     return {
         "trajectory_id": "B0",
+        **hint_settings,
         "execution_source": llm.execution_source,
         "input_case_version": frozen.version,
         "input_trigger_event_id": frozen.timeline[-1].event_id,
@@ -233,11 +295,10 @@ def _single_llm_b0(source: ResearchCase, frozen: ResearchCase, trigger_id: str, 
         "status": "completed" if opinion is not None else "failed",
         "pre_gate_decision": decision,
         "final_decision": decision,
-        "missing_count": len(context["missing_information"]),
+        "missing_count": len(review_input["missing_information"]),
         "model_missing_fields": sorted(opinion["missing_information"]) if opinion else None,
-        "unresolved_conflicts": len(conflicts),
         "cited_evidence_ids": sorted(set(opinion["evidence_ids"])) if opinion else [],
-        "conflict_fact_keys": _extract_conflict_keys(report),
+        **_conflict_metrics(report),
         "wall_clock_ms": wall_ms,
         "temporal_audit_passed": _model_context_matches_source(source, trigger_id, context, opinion),
         "temporal_audit": audit_temporal_boundary(source, report),
@@ -254,11 +315,13 @@ def _llm_trajectory(
     run_case: ResearchCase,
     trigger_id: str,
     method_id: str,
-    llm: RunLLM,
+    llm: RunLLM | RoleLLMDispatcher,
     *,
     routing: str = "event",
     discussion: bool = True,
+    rule_hints: Literal["on", "off"] = "on",
 ) -> dict:
+    hint_settings = rule_hint_settings(rule_hints)
     started = time.monotonic()
     request = RunRequest(
         case_id=run_case.case_id,
@@ -277,7 +340,8 @@ def _llm_trajectory(
     llm.attempt_log = []
     llm.candidate_log = []
 
-    def call_model(context):
+    def call_model(engine_context):
+        context = _prompt_context(engine_context, rule_hints)
         input_checks.append(_model_context_matches_source(audit_source, trigger_id, context))
         started_call = time.monotonic()
         start_index = len(llm.attempt_log)
@@ -308,6 +372,7 @@ def _llm_trajectory(
     )
     return {
         "trajectory_id": method_id,
+        **hint_settings,
         "execution_source": llm.execution_source,
         "input_case_version": run_case.version,
         "input_trigger_event_id": trigger_id,
@@ -329,10 +394,9 @@ def _llm_trajectory(
         "missing_count": len(report["safety"]["missing_information"]),
         "model_missing_fields": (sorted({field for op in report["final_opinions"] for field in op["missing_information"]})
                                  if report["final_opinions"] else None),
-        "unresolved_conflicts": len(report["unresolved_conflicts"]),
         "cited_evidence_ids": sorted({evidence_id for opinion in report["final_opinions"]
                                       for evidence_id in opinion["evidence_ids"]}),
-        "conflict_fact_keys": _extract_conflict_keys(report),
+        **_conflict_metrics(report),
         "wall_clock_ms": wall_ms,
         "temporal_audit_passed": audit["passed"] and bool(input_checks) and all(input_checks),
         "temporal_audit": audit,
@@ -350,21 +414,29 @@ def run_g01_smoke_suite(
     response_format_mode: str | None = None,
     sleep_seconds: float = 0.0,
     transport_retries: int = 1,
+    role_configs: dict[str, RoleModel] | None = None,
+    role_llm_factory: Callable[[], RunLLM | RoleLLMDispatcher] | None = None,
 ) -> dict:
     """Execute the Plan G01 / S1 end-to-end LLM compatibility & smoke validation suite."""
     suite_started = time.monotonic()
     if response_format_mode is None:
         response_format_mode = default_response_format(config)
-    sanitized = _sanitized_config(config, response_format_mode)
 
-    # 1. Connection test (no patient data)
-    conn_llm = RunLLM(
-        config,
-        transport=transport,
-        resolver=resolver,
-        response_format_mode=response_format_mode,
-        transport_retries=transport_retries,
-    )
+    def make_llm():
+        if role_llm_factory is not None:
+            return role_llm_factory()
+        if role_configs:
+            return RoleLLMDispatcher(role_configs, transport=transport, resolver=resolver)
+        return RunLLM(config, transport=transport, resolver=resolver, response_format_mode=response_format_mode,
+                      transport_retries=transport_retries)
+
+    conn_llm = make_llm()
+    effective_roles = getattr(conn_llm, "role_configs", {})
+    if role_configs and effective_roles != role_configs:
+        conn_llm.close()
+        raise ValueError("模型角色配置与冒烟实验计划不一致。")
+    sanitized = (effective_roles["general_reviewer"].metadata() if effective_roles
+                 else _sanitized_config(config, response_format_mode))
     t0 = time.monotonic()
     connection = {"ok": False, "error_code": None, "message": "", "wall_clock_ms": 0.0}
     try:
@@ -398,13 +470,11 @@ def run_g01_smoke_suite(
         if sleep_seconds > 0 and runs:
             time.sleep(sleep_seconds)
         case = cases_by_id[case_id]
-        run_llm = RunLLM(
-            config,
-            transport=transport,
-            resolver=resolver,
-            response_format_mode=response_format_mode,
-            transport_retries=transport_retries,
-        )
+        run_llm = make_llm()
+        if (run_llm.execution_source != conn_llm.execution_source
+                or getattr(run_llm, "role_configs", {}) != effective_roles):
+            run_llm.close()
+            raise ValueError("冒烟实验的角色配置或执行来源不一致。")
         request = RunRequest(case_id=case_id, case_version=1, trigger_event_id=trigger_id,
                              mode="llm", routing_mode="event")
         started = time.monotonic()
@@ -457,7 +527,8 @@ def run_g01_smoke_suite(
 
     return {
         "protocol_version": "g01-llm-smoke-v1",
-        "execution_source": "provider_http" if transport is None else "injected_transport",
+        "execution_source": conn_llm.execution_source,
+        **role_model_metadata(effective_roles),
         "suite_metrics": {**suite_usage, "wall_clock_ms": round((time.monotonic() - suite_started) * 1000, 2)},
         "model_config": sanitized,
         "connection_test": connection,
@@ -481,37 +552,48 @@ def run_g01_smoke_suite(
 def evaluate_llm_ablation_matrix(
     case: ResearchCase,
     trigger_event_id: str,
-    llm_factory: Callable[[], RunLLM],
+    llm_factory: Callable[[], RunLLM | RoleLLMDispatcher],
     *,
     sleep_seconds: float = 0.0,
+    interleave: bool = False,
+    interleave_seed: int = 2026,
+    repeat_index: int = 1,
+    rule_hints: Literal["on", "off"] = "on",
+    role_configs: dict[str, RoleModel] | None = None,
     trajectory_runner: Callable[[str, Callable[[], dict]], dict] | None = None,
 ) -> dict:
     """Run paired B0–B3 and A1/A3/A4 ablations over a frozen cutoff using real/injected LLM calls."""
+    hint_settings = rule_hint_settings(rule_hints)
+    require_visible_registration(case, trigger_event_id)
     matrix_started = time.monotonic()
     frozen = freeze_context(case, trigger_event_id)
 
+    effective_roles = role_configs
     executed = 0
 
     def get_trace(mid, *, routing="event", discussion=True):
         def run():
-            nonlocal executed
+            nonlocal executed, effective_roles
             if executed and sleep_seconds > 0:
                 time.sleep(sleep_seconds)
             executed += 1
+            llm = llm_factory()
+            actual_roles = getattr(llm, "role_configs", {})
+            if effective_roles is not None and effective_roles != actual_roles:
+                llm.close()
+                raise ValueError("模型角色配置与本次配对实验不一致。")
+            effective_roles = actual_roles
             if mid == "B0":
-                return _single_llm_b0(case, frozen, trigger_event_id, llm_factory())
+                return _single_llm_b0(case, frozen, trigger_event_id, llm, rule_hints=rule_hints)
             run_case = frozen.model_copy(update={"timeline": [frozen.timeline[-1]]}) if mid == "A1" else frozen
-            return _llm_trajectory(case, run_case, trigger_event_id, mid, llm_factory(),
-                                   routing=routing, discussion=discussion)
+            return _llm_trajectory(case, run_case, trigger_event_id, mid, llm,
+                                   routing=routing, discussion=discussion, rule_hints=rule_hints)
 
         return trajectory_runner(mid, run) if trajectory_runner is not None else run()
 
-    b0 = get_trace("B0")
-    b1 = get_trace("B1", routing="fixed", discussion=False)
-    shared = get_trace("B3")
-    a1 = get_trace("A1")
-    a3 = get_trace("A3", routing="fixed")
-    a4 = get_trace("A4", discussion=False)
+    order = trajectory_order(case, trigger_event_id, interleave=interleave, seed=interleave_seed, repeat_index=repeat_index)
+    traces = {mid: get_trace(mid, **TRAJECTORY_SETTINGS[mid]) for mid in order}
+    b0, b1, shared, a1, a3, a4 = (traces[mid] for mid in TRAJECTORY_SETTINGS)
 
     def row(mid: str, name: str, category: str, strategy: str, trace: dict, note: str, *, gate: bool) -> dict:
         return {
@@ -544,6 +626,10 @@ def evaluate_llm_ablation_matrix(
         "protocol_version": "llm-matrix-v2",
         "execution_mode": "llm",
         "execution_source": sources.pop(),
+        "trajectory_execution_order": order,
+        "interleave_methods": interleave, "interleave_seed": interleave_seed,
+        **hint_settings,
+        **role_model_metadata(effective_roles),
         "case_id": case.case_id,
         "case_version": case.version,
         "trigger_event_id": trigger_event_id,

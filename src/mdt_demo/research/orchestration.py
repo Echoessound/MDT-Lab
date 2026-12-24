@@ -67,6 +67,9 @@ RUN_SUCCESS = "success"
 RUN_FAILED = "failed"
 RUN_CANCELLED = "cancelled"
 
+CONTEXT_VERSION = "cutoff-only-v1"
+LEGACY_CASE_MESSAGE = "旧编排可能包含截点外的静态资料，原记录保留，请绑定原病例版本和截点重新运行。"
+
 
 def _utcnow() -> str:
     return datetime.now(timezone.utc).isoformat()
@@ -84,6 +87,15 @@ def _safe_json(raw: str | None, fallback: Any) -> Any:
         return fallback if val is None else val
     except ValueError:
         return fallback
+
+
+def _legacy_case_context(row: sqlite3.Row) -> bool:
+    # Upstream outputs may echo a legacy summary. Never feed them into downstream
+    # nodes or silently rewrite archived runs to make their input appear clean.
+    if not row["case_id"]:
+        return False
+    snapshot = _safe_json(row["input_snapshot_json"], {})
+    return not isinstance(snapshot, dict) or snapshot.get("context_version") != CONTEXT_VERSION
 
 
 def check_persona_vars(system_prompt: str) -> None:
@@ -762,7 +774,7 @@ class OrchestrationStudio:
                 "frozen_timeline": "无病例时间线。",
                 "evidence_registry_text": "无注册临床证据。",
                 "missing_fields_text": "无病例缺失扫描。",
-                "frozen": None,
+                "visible_event_count": 0,
                 "registry": [],
                 "strict_missing": [],
                 "derived_readiness": [],
@@ -784,11 +796,11 @@ class OrchestrationStudio:
         strict_missing = [k for k in required if k not in present_true]
         effective_missing = [k for k in strict_missing if k not in derived_keys]
 
+        # Static demographics and the total record count need not be known at this cutoff.
         summary = (
-            f"病例 {frozen.case_id} (v{frozen.version}) · {frozen.title} · "
-            f"患者 {frozen.patient.age}岁/{frozen.patient.sex} · "
+            f"病例 {frozen.case_id} (v{frozen.version}) · "
             f"截点 {trigger.event_id} ({trigger.occurred_at}, {trigger.event_type}) · "
-            f"可见事件 {len(frozen.timeline)}/{len(case.timeline)}（已严格隔离 {len(case.unplaced_records)} 组无日期资料）"
+            f"可见事件 {len(frozen.timeline)} 条"
         )
         timeline_lines = [
             f"- [{ev.event_id}] {ev.occurred_at.isoformat()} ({ev.event_type}) {ev.title}: "
@@ -811,7 +823,7 @@ class OrchestrationStudio:
             "frozen_timeline": "\n".join(timeline_lines),
             "evidence_registry_text": "\n".join(reg_lines),
             "missing_fields_text": missing_summary,
-            "frozen": frozen.model_dump(mode="json"),
+            "visible_event_count": len(frozen.timeline),
             "registry": reg,
             "strict_missing": strict_missing,
             "derived_readiness": derived,
@@ -821,11 +833,13 @@ class OrchestrationStudio:
     def _run_readonly_tools(self, toolset: str, ctx: dict[str, Any]) -> list[dict]:
         if toolset == "none":
             return []
+        # Older text-only snapshots predate visible_event_count and contain no timeline.
+        count = ctx["visible_event_count"] if ctx["case_id"] else 0
         logs = [
             {
                 "tool": "case_timeline",
                 "status": "ok",
-                "summary": f"截取截点前 {len(ctx['frozen']['timeline']) if ctx['frozen'] else 0} 条事件，隔离未来与无日期记录。",
+                "summary": f"截取至截点共 {count} 条事件，隔离未来与无日期记录。",
             },
             {
                 "tool": "missing_fields",
@@ -1071,6 +1085,7 @@ class OrchestrationStudio:
             "template": template_snapshot,
             "agents": agents_snapshot,
             "context": ctx,
+            "context_version": CONTEXT_VERSION,
         }
         run_id = _new_id("wfrun")
         now = _utcnow()
@@ -1250,12 +1265,16 @@ class OrchestrationStudio:
     def approve_node(self, run_id: str, node_key: str) -> dict:
         with self.store._lock, self.store._db:
             nr = self.store._db.execute(
-                "SELECT id, status FROM workflow_run_nodes WHERE run_id=? AND node_key=?", (run_id, node_key)
+                """SELECT n.id, n.status, r.case_id, r.input_snapshot_json
+                   FROM workflow_run_nodes n JOIN workflow_runs r ON n.run_id=r.id
+                   WHERE n.run_id=? AND n.node_key=?""", (run_id, node_key)
             ).fetchone()
             if not nr:
                 raise APIError(404, "NODE_NOT_FOUND", f"运行中不存在节点：{node_key}")
             if nr["status"] != NODE_AWAITING:
                 raise APIError(409, "NODE_NOT_AWAITING", f"节点当前状态为 {nr['status']}，无需审批。")
+            if _legacy_case_context(nr):
+                raise APIError(409, "LEGACY_CASE_CONTEXT", LEGACY_CASE_MESSAGE)
             self.store._db.execute("UPDATE workflow_run_nodes SET status=? WHERE id=?", (NODE_APPROVED, nr["id"]))
             self.store._db.execute("UPDATE workflow_runs SET status=? WHERE id=?", (RUN_RUNNING, run_id))
         self._schedule(run_id)
@@ -1283,7 +1302,7 @@ class OrchestrationStudio:
         """Mark interrupted in-flight runs as failed/interrupted on process startup so they can resume."""
         with self.store._lock, self.store._db:
             rows = self.store._db.execute(
-                "SELECT id FROM workflow_runs WHERE status IN (?, ?)", (RUN_RUNNING, RUN_AWAITING)
+                "SELECT id, case_id, input_snapshot_json FROM workflow_runs WHERE status IN (?, ?)", (RUN_RUNNING, RUN_AWAITING)
             ).fetchall()
             now = _utcnow()
             for r in rows:
@@ -1291,19 +1310,21 @@ class OrchestrationStudio:
                     "UPDATE workflow_run_nodes SET status=?, finished_at=?, error='应用重启中断' WHERE run_id=? AND status IN (?, ?, ?)",
                     (NODE_INTERRUPTED, now, r["id"], NODE_RUNNING, NODE_AWAITING, NODE_APPROVED),
                 )
+                error = LEGACY_CASE_MESSAGE if _legacy_case_context(r) else "应用重启中断，可点击断点恢复（resume）"
                 self.store._db.execute(
-                    "UPDATE workflow_runs SET status=?, error='应用重启中断，可点击断点恢复（resume）' WHERE id=?",
-                    (RUN_FAILED, r["id"]),
+                    "UPDATE workflow_runs SET status=?, error=? WHERE id=?", (RUN_FAILED, error, r["id"])
                 )
             return len(rows)
 
     def resume_run(self, run_id: str) -> dict:
         with self.store._lock, self.store._db:
-            row = self.store._db.execute("SELECT status FROM workflow_runs WHERE id=?", (run_id,)).fetchone()
+            row = self.store._db.execute("SELECT status, case_id, input_snapshot_json FROM workflow_runs WHERE id=?", (run_id,)).fetchone()
             if not row:
                 raise APIError(404, "WORKFLOW_RUN_NOT_FOUND", f"未找到编排运行：{run_id}")
             if row["status"] != RUN_FAILED:
                 raise APIError(409, "RUN_NOT_RESUMABLE", f"当前状态 {row['status']} 不可恢复，仅失败/中断运行可断点恢复。")
+            if _legacy_case_context(row):
+                raise APIError(409, "LEGACY_CASE_CONTEXT", LEGACY_CASE_MESSAGE)
             self.store._db.execute(
                 "UPDATE workflow_run_nodes SET status=?, error=NULL WHERE run_id=? AND status IN (?, ?)",
                 (NODE_PENDING, run_id, NODE_INTERRUPTED, NODE_FAILED),

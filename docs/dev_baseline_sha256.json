@@ -1,0 +1,21 @@
+{
+  "acrin_unseen": {
+    "dataset_manifest.json": "bc7c43902c3fc62bf80ed8e0c41132a219c3b8a2c7d1cb38293b332f3775bfb2",
+    "scenario_manifest.jsonl": "cc7bdb8ed23b0b543d6990d041a632140dec779480877d7f17c7222a65df5734",
+    "paired_results.csv": "79b4135e28cf7910b66bb94840df28eb67ee2959344248de0017bae56d360d0e",
+    "summary.json": "10707f8e5f8b9aa3376e6de8c38e4efd706f41c20212cd23866c29ba301135c8",
+    "subset_manifest.jsonl": "6036eafee07385bc31ced26a1fce8ff6d71986ca3fd853e088f01b39702d0f6d"
+  },
+  "tcia_nsclc": {
+    "dataset_manifest.json": "e16443cb0f806849dfa516351c437431fd36f7349d2748a9e5da597e9d957e86",
+    "scenario_manifest.jsonl": "6e63dc9e317496aef3f02190c2e0657a57382bf62a39b80f20dc82c050065463",
+    "paired_results.csv": "114e53ab0403585e906349a843ca825478f07e5522783194667a69865a8867f7",
+    "summary.json": "58ca8b5f66ae7a7752553124fc6c9c2485a42888cdc77da0325cde1790382b97"
+  },
+  "tcga_luad": {
+    "dataset_manifest.json": "14bdbcee1bc3c40095e8e58cc14fbeee68da8e83f0091f8ea61a47b0731fc810",
+    "scenario_manifest.jsonl": "f2a6a2450aa8f2ef8c1347a1fc0f74cdd91bfec19fe2b54f0f89ebd6584fa939",
+    "paired_results.csv": "deac8dd6116e249b2b91507f526194d5e92cd716e711dbc5421dbc1036cad1f7",
+    "summary.json": "8498a11cc4e36b6b91bf815136afb953878288c60c228be0a83129d68ac6cfed"
+  }
+}

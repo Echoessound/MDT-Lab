@@ -12,10 +12,10 @@ import sqlite3
 import subprocess
 from tempfile import NamedTemporaryFile
 
-from . import engine, llm_benchmark, provider, provider_config, schemas, temporal_audit
+from . import acrin_timing, engine, llm_benchmark, provider, provider_config, role_models, schemas, temporal_audit
 from .experiments import _atomic_write_text, digest, encoded
 
-TRAJECTORIES = ("B0", "B1", "B3", "A1", "A3", "A4")
+TRAJECTORIES = tuple(llm_benchmark.TRAJECTORY_SETTINGS)
 CHECKPOINT = "llm_checkpoint.sqlite3"
 RESULTS = "llm_paired_results.json"
 
@@ -28,9 +28,18 @@ def _now():
     return datetime.now(timezone.utc).isoformat(timespec="milliseconds")
 
 
+def default_request_limit_per_scenario(settings):
+    """B0 runs once. Each specialist runs once in B1/A4 and at most twice in B3/A1/A3."""
+    roles = settings.get("role_models")
+    if roles:
+        return sum((1 if role == "general_reviewer" else 8) * (1 + config["transport_retries"])
+                   for role, config in roles.items())
+    return 33 * (1 + int(settings.get("transport_retries", 1)))
+
+
 def build_plan(dataset, planned, model, repeat_index, script_path):
     source_files = [Path(mod.__file__) for mod in (
-        engine, llm_benchmark, provider, provider_config, schemas, temporal_audit,
+        acrin_timing, engine, llm_benchmark, provider, provider_config, role_models, schemas, temporal_audit,
     )] + [Path(__file__), script_path]
     try:
         commit = subprocess.run(
@@ -99,9 +108,8 @@ def open_checkpoint(directory, plan, resume, max_requests):
                 raise ValueError("该检查点没有可恢复的计划。")
             used = db.execute("SELECT count(*) FROM requests").fetchone()[0]
             if max_requests is None:
-                # B0 <= 2; B1/A4 <= 8 each; B3/A1/A3 <= 16 each (scaled when transport_retries > 1).
-                per_call_attempts = 1 + int(plan.get("transport_retries", 1))
-                budget = previous["budget"] if previous else 33 * per_call_attempts * len(plan["scenarios"])
+                per_scenario = default_request_limit_per_scenario(plan)
+                budget = previous["budget"] if previous else per_scenario * len(plan["scenarios"])
             else:
                 budget = max_requests
             if budget < used:

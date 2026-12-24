@@ -2,11 +2,20 @@
 
 import hashlib
 import json
+import re
 
 from ..api_schemas import APIError
 from .engine import freeze_context
 from .schemas import ResearchCase
 from .seeds import SOURCE as SCENARIO_SOURCE, VERSION as SCENARIO_VERSION
+
+
+_EVIDENCE_ID = re.compile(r"[A-Za-z0-9_-]+:[A-Za-z_][A-Za-z0-9_]*")
+
+
+def conflict_reference_ids(entry: str) -> set[str]:
+    """Use the same evidence tokens for cutoff validation and undirected pair scoring."""
+    return set(_EVIDENCE_ID.findall(entry))
 
 
 # Imported clinical facts use an open vocabulary. Keep custom clinical fields,
@@ -54,9 +63,11 @@ def validate_reference(material: dict, annotation: dict) -> None:
     if fingerprint is not None and fingerprint != material["input_sha256"]:
         raise APIError(409, "ANNOTATION_INPUT_MISMATCH",
                        f"场景 {material['scenario_id']} 的盲标材料指纹已变化，请用对应版本重新核对。")
-    evidence_ids = annotation.get("evidence_ids", [])
+    evidence_ids = set(annotation.get("evidence_ids") or ())
+    for entry in annotation.get("expected_conflicts") or ():
+        evidence_ids.update(conflict_reference_ids(entry))
     if evidence_ids:
         visible = {f"{event['event_id']}:{key}" for event in material["events"] for key in event["facts"]}
         if not visible.issuperset(evidence_ids):
             raise APIError(422, "ANNOTATION_EVIDENCE_OUT_OF_SCOPE",
-                           f"场景 {material['scenario_id']} 的关键证据须全部来自本截点可见事实。")
+                           f"场景 {material['scenario_id']} 的关键证据及冲突引用须全部来自本截点可见事实。")

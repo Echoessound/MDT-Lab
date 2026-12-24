@@ -196,12 +196,27 @@ class _OutputValidationError(ValueError):
         self.kind = kind
 
 
+def summarize_validation(t: dict, response_format_mode: str) -> dict:
+    """Compute rates from pooled first-attempt counts and their own denominators."""
+    calls = t["first_attempt_calls"]
+    cites = t["first_attempt_candidate_citations"]
+    claims = t["first_attempt_candidate_claims"]
+    return {
+        **t,
+        "response_format_mode": response_format_mode,
+        "first_attempt_valid_rate": round(t["first_attempt_valid"] / calls, 4) if calls else None,
+        "first_attempt_schema_failure_rate": round(t["first_attempt_schema_failures"] / calls, 4) if calls else None,
+        "first_attempt_citation_valid_rate": round(t["first_attempt_valid_citations"] / cites, 4) if cites else None,
+        "first_attempt_claim_valid_rate": round(t["first_attempt_valid_claims"] / claims, 4) if claims else None,
+    }
+
+
 class RunLLM:
     """A frozen configuration per run. Never expose raw HTTP bodies or exception strings."""
 
     def __init__(self, config: LLMConfigInput, *, transport=None, resolver=resolve_addresses,
                  response_format_mode: str | None = None,
-                 thinking_mode: Literal["auto", "disabled", "enabled"] | None = None,
+                 thinking_mode: Literal["auto", "disabled", "enabled", "provider_default"] | None = None,
                  cancel_check: Callable[[], bool] | None = None,
                  deadline_monotonic: float | None = None,
                  transport_retries: int = 1):
@@ -284,19 +299,7 @@ class RunLLM:
         }
 
     def validation_summary(self) -> dict:
-        """Sanitized first-attempt validation and citation integrity rates (Plan §6.3)."""
-        t = self.validation_telemetry
-        calls = t["first_attempt_calls"]
-        cites = t["first_attempt_candidate_citations"]
-        claims = t["first_attempt_candidate_claims"]
-        return {
-            **t,
-            "response_format_mode": self._response_format_mode,
-            "first_attempt_valid_rate": round(t["first_attempt_valid"] / calls, 4) if calls else None,
-            "first_attempt_schema_failure_rate": round(t["first_attempt_schema_failures"] / calls, 4) if calls else None,
-            "first_attempt_citation_valid_rate": round(t["first_attempt_valid_citations"] / cites, 4) if cites else None,
-            "first_attempt_claim_valid_rate": round(t["first_attempt_valid_claims"] / claims, 4) if claims else None,
-        }
+        return summarize_validation(self.validation_telemetry, self._response_format_mode)
 
     def _record_first_attempt_candidates(self, raw: object, registry: dict[str, dict]) -> None:
         if not isinstance(raw, dict):
@@ -369,7 +372,7 @@ class RunLLM:
         )
         try:
             send_thinking = (
-                self._thinking_mode == "disabled"
+                self._thinking_mode in {"enabled", "disabled"}
                 or (self._thinking_mode == "auto" and is_deepseek_endpoint(config))
             )
             attempt_index = 0
@@ -407,10 +410,8 @@ class RunLLM:
                     "temperature": config.temperature, "max_tokens": config.max_output_tokens,
                     "response_format": response_format,
                 }
-                if send_thinking and is_deepseek_endpoint(config):
-                    payload["thinking"] = {"type": "disabled"}
-                elif send_thinking and self._thinking_mode == "disabled":
-                    payload["thinking"] = {"type": "disabled"}
+                if send_thinking:
+                    payload["thinking"] = {"type": "enabled" if self._thinking_mode == "enabled" else "disabled"}
                 request_timeout = config.timeout_seconds
                 if self.deadline_monotonic is not None:
                     remaining = self.deadline_monotonic - time.monotonic()
