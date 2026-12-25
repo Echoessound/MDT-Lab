@@ -105,6 +105,11 @@ def _check_pack(directory: Path) -> str:
     _check_dataset(directory, hashes["scenario_manifest.jsonl"])
     config = _json_object(_local_file(directory, "experiment_config.json"))
     summary = _json_object(_local_file(directory, "statistics_summary.json"))
+    return _check_pack_links(hashes, config, summary, _local_file(directory, "reproduce.md").read_bytes())
+
+
+def _check_pack_links(hashes: dict, config: dict, summary: dict, raw: bytes) -> str:
+    """Check the published cross-references without reopening inputs during detached replay."""
     provenance = summary.get("provenance")
     if not isinstance(provenance, dict):
         raise ValueError("统计摘要缺少 provenance")
@@ -129,7 +134,6 @@ def _check_pack(directory: Path) -> str:
             if obj.get(key) != hashes[name]:
                 raise ValueError(f"{source} 的 {key} 与 {name} 不符")
     listed = {}
-    raw = _local_file(directory, "reproduce.md").read_bytes()
     for line in raw.decode("utf-8").splitlines():
         match = TABLE_ROW.fullmatch(line.strip())
         if not match:

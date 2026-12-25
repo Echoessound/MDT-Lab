@@ -75,6 +75,21 @@ def test_unbound_pack_is_not_a_pilot(pack, reviewed_archive, tmp_path):
     inputs = {key: value for key, value in reviewed_archive.items() if key != "pilot_plan_path"}
     build_repro_pack(output_dir=directory, full_repro_pack=True, **inputs)
     assert _check_pack(directory) == _sha(directory / "reproduce.md")
+    assert "g05-reader.pyz" not in (directory / "reproduce.md").read_text()
+    assert "scripts/build_pilot_reader.py" not in json.loads(
+        (directory / "experiment_config.json").read_bytes())["implementation_sha256"]
+    _run(directory, code=2)
+
+
+def test_derived_a5_has_coverage_but_no_independent_method_rows(reviewed_archive, tmp_path):
+    directory = tmp_path / "with A5"
+    build_repro_pack(output_dir=directory, full_repro_pack=True, include_evidence_ablation=True, **reviewed_archive)
+    result = _run(directory)
+    assert "B3_vs_A5" not in result["paired_contrasts"]
+    summary = json.loads((directory / "statistics_summary.json").read_bytes())
+    assert summary["provenance"]["evidence_ablation"]["derived_scenarios"] == 3
+    summary["provenance"]["evidence_ablation"]["derived_scenarios"] -= 1
+    _refresh_hashes(directory, summary)
     _run(directory, code=2)
 
 

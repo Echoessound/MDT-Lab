@@ -23,7 +23,7 @@ from test_review_replay import _sha, _tree, _write_csv
 
 
 @pytest.fixture
-def reviewed_archive(pilot_batch, tmp_path):
+def reviewed_archive(pilot_batch, tmp_path, request):
     cohort, archive = pilot_batch
     materials = [
         review_material(ResearchCase.model_validate(matrix["frozen_case"]), matrix["trigger_event_id"])
@@ -31,13 +31,14 @@ def reviewed_archive(pilot_batch, tmp_path):
     ]
     tasks = tmp_path / "tasks.jsonl"
     tasks.write_text("".join(json.dumps(row) + "\n" for row in materials), encoding="utf-8")
+    labels = getattr(request, "param", ["NEED_MORE_INFORMATION"] * len(materials))
     raters = [tmp_path / "a.csv", tmp_path / "b.csv"]
     for index, path in enumerate(raters):
         _write_csv(path, BLANK_COLUMNS, [
             {"scenario_id": row["scenario_id"], "input_sha256": row["input_sha256"],
              "annotator_id": f"private_reader_{index}", "rationale": "private_reason",
-             "expected_decision": "NEED_MORE_INFORMATION", "required_agents": "surgery"}
-            for row in materials
+             "expected_decision": label, "required_agents": "surgery"}
+            for row, label in zip(materials, labels, strict=True)
         ])
     review = tmp_path / "review"
     assert build_blind_adjudication_bundle(tasks, raters, review)["gold_emitted"]

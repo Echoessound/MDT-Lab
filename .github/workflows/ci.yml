@@ -38,3 +38,19 @@ jobs:
         working-directory: frontend
       - run: npm run build
         working-directory: frontend
+      - name: Build the standalone G05 reader
+        if: github.event_name == 'push' && github.ref == 'refs/heads/feat/unified-dev'
+        run: |
+          python -I -B -S scripts/build_pilot_reader.py --output "$RUNNER_TEMP/g05-reader.pyz"
+          cd "$RUNNER_TEMP"
+          python -I -B -S g05-reader.pyz --help
+          sha256sum g05-reader.pyz | tee g05-reader.pyz.sha256
+      - name: Upload the reader and its checksum
+        if: github.event_name == 'push' && github.ref == 'refs/heads/feat/unified-dev'
+        uses: actions/upload-artifact@v4
+        with:
+          name: g05-reader
+          if-no-files-found: error
+          path: |
+            ${{ runner.temp }}/g05-reader.pyz
+            ${{ runner.temp }}/g05-reader.pyz.sha256

@@ -1,7 +1,6 @@
 """Recompute the G05 development endpoints from a detached nine-file pack, offline."""
 
 import argparse
-from collections import Counter
 import csv
 import hashlib
 import json
@@ -15,7 +14,8 @@ if __name__ == "__main__":
     sys.path[:0] = [str(root / "src"), str(root)]
 
 from mdt_demo.research import pilot_endpoints as endpoints
-from scripts.verify_repro_integrity import PACK_FILES, _check_pack, _json_object, _unique_fields
+from scripts.pilot_table_checks import check_paper_tables
+from scripts.verify_repro_integrity import PACK_FILES, _check_pack_links, _unique_fields
 
 
 _TRAJECTORIES = {"B0", "B1", "B3", "A1", "A3", "A4"}
@@ -31,20 +31,19 @@ def _digest(value):
 
 def _match(row, **expected):
     # JSON true == 1 in Python. Counts and audit flags must retain their declared types.
-    if any(type(row[k]) is not type(v) or row[k] != v for k, v in expected.items()):
+    if _digest({k: row[k] for k in expected}) != _digest(expected):
         raise ValueError("字段不一致")
 
 
-def _index(path):
+def _index(raw):
     result = {}
-    with path.open("rb") as stream:
-        for line in stream:
-            row = json.loads(line, object_pairs_hook=_unique_fields)
-            sid = row["scenario_id"]
-            if not isinstance(sid, str) or not sid or sid in result:
-                raise ValueError("截点编号无效或重复")
-            _match(row, split="dev", temporal_audit_passed=True)
-            result[sid] = row
+    for line in raw.splitlines():
+        row = json.loads(line, object_pairs_hook=_unique_fields)
+        sid = row["scenario_id"]
+        if not isinstance(sid, str) or not sid or sid in result:
+            raise ValueError("截点编号无效或重复")
+        _match(row, split="dev", temporal_audit_passed=True)
+        result[sid] = row
     if not result:
         raise ValueError("缺少开发截点")
     return result
@@ -130,6 +129,9 @@ def _check_method(row, scenario, run, mid, required):
     applicable = bool(required) and mid != "B0"
     _match(row, required_agent_hits=str(len(required.intersection(selected))) if applicable else "",
            required_agent_count=str(len(required)) if applicable else "")
+    for field in ("missing_count", "unresolved_conflicts", "agent_calls", "failed_calls"):
+        if not re.fullmatch(r"0|[1-9][0-9]*", row[field]):
+            raise ValueError("方法计数无效")
     calls, failures = int(row["agent_calls"]), int(row["failed_calls"])
     if (status not in ("completed", "incomplete", "failed") or (status == "completed") != (failures == 0)
             or not 0 <= failures <= calls or not len(selected) <= calls <= 2 * len(selected)
@@ -174,23 +176,30 @@ def _check_scenario(scenario, run, methods, owner, channel):
 
 def replay_pack(directory, expected=None):
     directory = directory.resolve(strict=True)
-    if any((directory / name).is_symlink() for name in (*PACK_FILES, "reproduce.md")):
-        raise ValueError("只接受包内普通文件")
-    anchor = _check_pack(directory)
+    # Verify and interpret the same bytes even if a concurrent publisher replaces files.
+    files = {}
+    for name in (*PACK_FILES, "reproduce.md"):
+        path = directory / name
+        if path.is_symlink() or not path.is_file():
+            raise ValueError("只接受包内普通文件")
+        files[name] = path.read_bytes()
+    hashes = {name: hashlib.sha256(files[name]).hexdigest() for name in PACK_FILES}
+    dataset = json.loads(files["dataset_manifest.json"], object_pairs_hook=_unique_fields)
+    config = json.loads(files["experiment_config.json"], object_pairs_hook=_unique_fields)
+    summary = json.loads(files["statistics_summary.json"], object_pairs_hook=_unique_fields)
+    anchor = _check_pack_links(hashes, config, summary, files["reproduce.md"])
     if expected is not None and anchor != expected.lower():
         raise ValueError("外部摘要不符")
-    dataset = _json_object(directory / "dataset_manifest.json")
-    config = _json_object(directory / "experiment_config.json")
-    summary = _json_object(directory / "statistics_summary.json")
     provenance = summary["provenance"]
     channel = config["execution_source"]
     if channel not in ("injected_transport", "provider_http", "unknown"):
         raise ValueError("执行来源未知")
     _match(config, execution_mode="llm", protocol_version="mdt-library-eval-v3")
     _match(dataset, manifest_version="archive-dataset-manifest-v1", trigger_scope="archived",
+           scenario_manifest_sha256=hashes["scenario_manifest.jsonl"],
            test_scenario_count=0, unspecified_scenario_count=0)
-    scenarios = _index(directory / "scenario_manifest.jsonl")
-    runs = _index(directory / "run_index.jsonl")
+    scenarios = _index(files["scenario_manifest.jsonl"])
+    runs = _index(files["run_index.jsonl"])
     if scenarios.keys() != runs.keys():
         raise ValueError("运行索引不一致")
     sources = _sources(dataset, scenarios)
@@ -202,20 +211,22 @@ def replay_pack(directory, expected=None):
            execution_source=channel, scenario_count=n, annotated_scenario_count=n, family_count=families)
     _match(provenance, execution_source=channel, annotations_with_input_sha256=n)
     owners = _archives(config, dataset, provenance, scenarios, runs)
-    groups = endpoints.read_score_groups((directory / "scores.csv").read_bytes().decode("utf-8"), sources)
+    groups = endpoints.read_score_groups(files["scores.csv"].decode("utf-8"), sources)
     for sid, methods in groups.items():
         _check_scenario(scenarios[sid], runs[sid], methods, owners[sid], channel)
     _match(summary, memory_impact_scenarios=sum(run["memory_impacted"] for run in runs.values()),
            matrix_protocol_versions=sorted({g["B3"]["matrix_protocol_version"] for g in groups.values()}))
+    metrics, contrasts = check_paper_tables(groups, sources, summary, files["error_analysis.csv"].decode("utf-8"))
     analysis = endpoints.analyze_score_groups(groups, sources)
-    # _check_pack has already bound the published analysis and all five G05 fingerprints.
+    # _check_pack_links has already bound the published analysis and all five G05 fingerprints.
     fingerprint = _digest(analysis)
     _match(config, reference_analysis_sha256=fingerprint)
     return {
         "passed": True, "reproduce_sha256": anchor, "external_digest_checked": expected is not None,
         "pilot_plan_sha256": config["pilot_plan_sha256"], "agreement_report_sha256": config["agreement_report_sha256"],
         "execution_source": channel, "scenario_count": n, "family_count": families,
-        "reference_analysis_sha256": fingerprint, "overall": analysis["overall"],
+        "method_rows": n * len(metrics), "methods": metrics, "error_analysis_count": summary["error_analysis_count"],
+        "paired_contrasts": contrasts, "reference_analysis_sha256": fingerprint, "overall": analysis["overall"],
     }
 
 

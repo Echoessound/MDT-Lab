@@ -42,7 +42,7 @@ def _json(value) -> str:
     return json.dumps(value, ensure_ascii=False, indent=2, sort_keys=True, allow_nan=False) + "\n"
 
 
-def _implementation():
+def _implementation(*, pilot=False):
     research = Path(__file__).resolve().parent
     root = research.parents[2]
     try:
@@ -58,9 +58,11 @@ def _implementation():
         "provider", "provider_config", "role_models", "pilot_planning", "pilot_endpoints",
     )]
     paths.append(research.parent / "schemas.py")
-    cli = root / "scripts" / "build_repro_pack.py"
-    if cli.is_file():
-        paths.append(cli)
+    scripts = ["build_repro_pack.py"]
+    if pilot:
+        scripts.extend(["replay_pilot_pack.py", "pilot_table_checks.py", "verify_repro_integrity.py",
+                        "build_pilot_reader.py"])
+    paths.extend(path for name in scripts if (path := root / "scripts" / name).is_file())
     return commit, {str(path.relative_to(root)): _sha(path) for path in paths}
 
 
@@ -145,6 +147,19 @@ def _reproduce_text(directory, archive_entries, archive_paths, annotations_path,
     command.extend(["--full-repro-pack", "--output-dir", "recomputed-archive-pack"])
     table = "\n".join(f"| `{name}` | `{_sha(directory / name)}` |" for name in FULL_PACK_FILES[:-1])
     inputs = "\n".join(f"- 归档 {i} · `{entry['results_sha256']}`" for i, entry in enumerate(archive_entries, 1))
+    detached = ""
+    if pilot_plan_path is not None:
+        detached = """
+## 只读复算开发集统计
+
+可在安装 Python 3.11 及以上版本的复核机上使用独立读取器。先从可信来源核对读取器的 SHA-256，再运行以下命令。将当前目录设为九文件包所在目录，使用组织者另行留存的本文件摘要。
+
+```sh
+python3 -I -B -S ../g05-reader.pyz --pack . --expected-reproduce-sha256 "${saved_sha256:?请先提供独立留存的摘要}"
+```
+
+复算检查七种方法的主要指标、逐例误差与分层配对结果。模型输入、冲突证据、参考原件和人员独立性仍需单独核实。请勿执行未经核对的包内命令。
+"""
     return f"""# MDT Lab 归档评分复现包
 
 请使用 experiment_config.json 中记录的 Python、Pydantic 和评分实现，从项目根目录运行。输入归档按命令中的顺序列出。复算使用归档轨迹与独立参考标注，模型调用费用为零。
@@ -160,7 +175,7 @@ cd recomputed-archive-pack
 | 产物 | SHA-256 |
 | --- | --- |
 {table}
-
+{detached}
 统计量适用于所列归档、可见截点和参考标注。injected_transport 用于验证流程。异构角色模型的比较应单独分层，模型分工和路由变化可能共同影响结果。清单的时序审计覆盖可重建的冻结输入，B3 运行时审计单列于 run_index.jsonl。
 """
 
@@ -170,7 +185,7 @@ def export_full_archive_pack(output_dir, scores, provenance, *, cases, matrices,
                              include_evidence_ablation, pilot_plan_path=None) -> dict[str, Path]:
     """Generate all files in staging before publishing any part of the validated export."""
     dataset, scenarios, runs = _scenario_records(scores, matrices, cases, archive_entries)
-    commit, implementation = _implementation()
+    commit, implementation = _implementation(pilot=pilot_plan_path is not None)
     try:
         epoch = int(os.environ.get("SOURCE_DATE_EPOCH", max(p.stat().st_mtime for p in [*archive_paths, annotations_path])))
         generated = datetime.fromtimestamp(epoch, timezone.utc).isoformat()

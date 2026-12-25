@@ -254,6 +254,8 @@ calibration=outputs/experiments/acrin_unseen_dev_deepseek_calibration_v1/llm_pai
 
 每个 `--llm-archive` 指定一个批次。截点必须互不重叠，划分和实验条件须一致。默认导出 `scores.csv`、`error_analysis.csv`、`ablation_table.tex`、`statistics_summary.json`。加 `--full-repro-pack` 后另存数据集清单、截点清单、运行索引、实验配置和 `reproduce.md`。可选的 `--include-evidence-ablation` 用于有首轮候选记录的开发集，旧归档缺少记录时 A5 无法评估。
 
+复核人拿到已绑定计划的九文件包后，可按 [G05 单文件复算指南](docs/G05单文件复算.md)核对七种方法和配对统计。只需要 Python 3.11 及以上版本、读取器和独立留存的 `reproduce.md` 摘要。原始病例、盲标原件和模型凭据由组织者保管。
+
 单批次诊断用 `scripts/diagnose_llm_archive.py --archive <llm_paired_results.json>`。TCIA 和 TCGA-LUAD 的开发集 Mock 复算见[验收记录](docs/验收记录.md#论文陈述与证据索引)。[ACRIN 原表复建说明](data/acrin_6668/README.md#2026-11-25-冻结的先导研究队列)
 
 ## 开发与验证
