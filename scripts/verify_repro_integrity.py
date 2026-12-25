@@ -104,10 +104,20 @@ def _check_pack(directory: Path) -> str:
     hashes = {name: _sha(_local_file(directory, name)) for name in PACK_FILES}
     _check_dataset(directory, hashes["scenario_manifest.jsonl"])
     config = _json_object(_local_file(directory, "experiment_config.json"))
-    provenance = _json_object(_local_file(directory, "statistics_summary.json")).get("provenance")
+    summary = _json_object(_local_file(directory, "statistics_summary.json"))
+    provenance = summary.get("provenance")
     if not isinstance(provenance, dict):
         raise ValueError("统计摘要缺少 provenance")
     binding_keys = ("pilot_plan_sha256", "agreement_report_sha256")
+    analysis_key = "reference_analysis_sha256"
+    if "reference_analysis" in summary or analysis_key in config or analysis_key in provenance:
+        analysis = summary.get("reference_analysis")
+        if not isinstance(analysis, dict) or analysis.get("protocol_version") != "mdt-dev-reference-v1":
+            raise ValueError("统计摘要缺少有效的 reference_analysis")
+        canonical = json.dumps(analysis, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
+        if hashlib.sha256(canonical.encode()).hexdigest() != provenance.get(analysis_key):
+            raise ValueError("统计摘要的 reference_analysis_sha256 与配对分析不符")
+        binding_keys += (analysis_key,)
     if any(key in config or key in provenance for key in binding_keys):
         for key in (*binding_keys, "annotations_sha256", "scored_annotations_sha256"):
             value = config.get(key)

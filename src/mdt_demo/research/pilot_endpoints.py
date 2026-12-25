@@ -1,18 +1,20 @@
 """Development-only paired estimates from validated, time-audited pilot records."""
 
 from collections import Counter, defaultdict
+import csv
 from dataclasses import dataclass
+import io
 from math import ceil, fsum
 from random import Random
 from statistics import mean, stdev
 
-from ..schemas import Decision
-
 
 _RESAMPLES = 1000
 _SEED = 2026
-_READY = Decision.READY_FOR_REVIEW
-_BLOCKS = {Decision.NEED_MORE_INFORMATION, Decision.DEFER_DECISION}
+# Keep the published label vocabulary usable with Python -I -S (no application dependencies).
+_READY = "READY_FOR_REVIEW"
+_BLOCKS = {"NEED_MORE_INFORMATION", "DEFER_DECISION"}
+DECISIONS = frozenset({_READY, *_BLOCKS})
 
 
 @dataclass(frozen=True)
@@ -139,3 +141,62 @@ def analyze_references(rows: list[ReviewedPair]) -> dict:
             groups[getattr(row, axis)].append(row)
         result["by_" + axis] = {name: summarize(group) for name, group in sorted(groups.items())}
     return result
+
+
+def analyze_scored_references(scores_csv: str, audited_sources: dict[str, str]) -> dict:
+    """Reconstruct the development endpoints from the exact table prepared for publication.
+
+    The frozen source and the independent audit are outside the 33-column CSV contract.
+    The caller supplies one source for each fully audited development cutoff.
+    """
+    return analyze_score_groups(read_score_groups(scores_csv, audited_sources), audited_sources)
+
+
+def read_score_groups(scores_csv, audited_sources):
+    """Keep columns, scenarios and methods unambiguous before interpreting any metrics."""
+    groups = defaultdict(dict)
+    reader = csv.DictReader(io.StringIO(scores_csv, newline=""), strict=True)
+    fields = reader.fieldnames or []
+    if len(fields) != 33 or len(set(fields)) != len(fields) or "" in fields:
+        raise ValueError("评分表列名重复或列数不符。")
+    for row in reader:
+        if None in row or None in row.values():
+            raise ValueError("评分行列数不符。")
+        sid, mid = row["scenario_id"], row["method_id"]
+        if sid not in audited_sources or mid in groups[sid]:
+            raise ValueError("评分表有未核验截点或重复方法。")
+        groups[sid][mid] = row
+    if groups.keys() != audited_sources.keys():
+        raise ValueError("评分表未覆盖全部已核验的开发截点。")
+
+    return groups
+
+
+def analyze_score_groups(groups, audited_sources):
+    """Use the same estimator at publication and when reading a detached package."""
+    pairs = []
+    for sid, methods in groups.items():
+        if not {"B2", "B3", "A3"} <= methods.keys():
+            raise ValueError("先导评分表缺少配对方法。")
+        b2, b3, a3 = methods["B2"], methods["B3"], methods["A3"]
+        shared = ("case_family_id", "trigger_event_type", "expected_decision", "required_agents")
+        if (any(row[key] != b3[key] for row in methods.values() for key in shared)
+                or b3["expected_decision"] not in DECISIONS
+                or b2["trajectory_id"] != "B3" or b3["trajectory_id"] != "B3" or a3["trajectory_id"] != "A3"
+                or b2["status"] != b3["status"] or b2["final_decision"] != b3["pre_gate_decision"]
+                or b3["required_agent_count"] != a3["required_agent_count"]):
+            raise ValueError("先导评分表的参考、病例族或配对轨迹不一致。")
+        for arm in (b2, b3, a3):
+            if (arm["status"] not in {"completed", "incomplete", "failed"}
+                    or (arm["status"] == "failed") != (not arm["final_decision"])
+                    or (arm["final_decision"] and arm["final_decision"] not in DECISIONS)):
+                raise ValueError("先导评分表的执行状态与可用决定不符。")
+        pairs.append(ReviewedPair(
+            family=b3["case_family_id"], source=audited_sources[sid], trigger_event_type=b3["trigger_event_type"],
+            expected_decision=b3["expected_decision"], b2=b2["final_decision"] or None,
+            b3=b3["final_decision"] or None, status=b3["status"], audited=True,
+            a3_eligible=a3["status"] == "completed", call_saving=int(a3["agent_calls"]) - int(b3["agent_calls"]),
+            required=int(b3["required_agent_count"] or 0), b3_hits=int(b3["required_agent_hits"] or 0),
+            a3_hits=int(a3["required_agent_hits"] or 0),
+        ))
+    return analyze_references(pairs)

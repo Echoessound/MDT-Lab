@@ -1,32 +1,38 @@
 # Latest Codex Handoff
 
-- **Finished At**: `2026-12-10T10:10:32+08:00`
-- **Work Package**: `WP-2` (Attempt `1`)
+- **Finished At**: `2026-12-16T06:19:49+08:00`
+- **Work Package**: `WP-3` (Attempt `1`)
 - **Codex Exit Code**: `0`
 - **Codex Reported Status**: `completed`
 - **Codex Reported Tests Passed**: `True`
 
 ## Codex Summary
 
-补齐计划 §6.3 指标，实现 expected_conflicts 的事实和无向证据对评分，并将按触发类型、参考决策和病例来源分层的 B3/A3 对照表纳入现有四文件导出。74 项重点测试、361 项后端离线测试及 34 项前端测试通过。ACRIN 开发集的 549 个截点、4,392 条配对结果及摘要通过逐字节复现校验。
+已实现配对归档合并与条件校验、可选九文件论文复现包、按截点确定的交错执行顺序、规则提示消融和五角色模型配置。保留默认四文件导出。复现包已通过逐文件重放及发布中断回滚测试。完整后端测试在临时 MongoDB 副本集上通过 419 项。前端检查 34 项通过，构建成功。ACRIN 的 43 个开发病例族、549 个截点和 4,392 条结果逐字节复现。16 份 SHA256SUMS 共 85 个文件校验通过。
 
 ## Codex Listed Changed Files
 
-- `src/mdt_demo/research/engine.py`
-- `src/mdt_demo/research/workflow_designer.py`
-- `src/mdt_demo/research/experiments.py`
-- `src/mdt_demo/research/evaluation.py`
-- `tests/test_evaluation_statistics.py`
-- `tests/test_llm_archive_evaluation.py`
+- `scripts/build_repro_pack.py`
+- `scripts/run_llm_benchmark.py`
+- `src/mdt_demo/research/archived_scoring.py`
+- `src/mdt_demo/research/llm_benchmark.py`
+- `src/mdt_demo/research/llm_checkpoint.py`
+- `src/mdt_demo/research/provider.py`
+- `src/mdt_demo/research/archived_pack.py`
+- `src/mdt_demo/research/role_models.py`
+- `tests/test_batch_archive_merge.py`
+- `tests/test_batch_experiment_controls.py`
+- `tests/test_batch_repro_extensions.py`
+- `tests/test_batch_role_config.py`
 
 ## Codex Open Issues
 
-- 离线环境缺少 MongoDB 副本集，17 项集成测试跳过，另有 1 项本地启动测试按指定过滤条件排除。
-- LaTeX 表格通过结构和转义测试。当前环境缺少 TeX 编译器。
+- 两份 ACRIN 历史开发归档共 5 个截点，独立参考待评阅。空参考被拒绝。九文件与 A5 验证使用离线测试材料。
+- 历史批次有 109 次 HTTP 尝试和 36 次重试，仅 77 次有用量回执。已知输入 343,784 token、输出 47,519 token，完整总量未知。
 
 ## Codex Notes for Architect
 
-改动留在 feat/unified-dev 工作树，供 Antigravity 三路评审。证据对评分适用于明确标注证据对或明确标注无冲突的场景。讨论解决率按各截点的冲突数量净减少计算，评分口径随统计摘要导出。
+WP-3 变更已留在 feat/unified-dev，供 Antigravity 评审。新模块 archived_pack.py 和 role_models.py 分别封装复现包写入与角色调度。请求预算按角色实际重试上限计算。WP-4 需使用 pilot_v1 与 calibration_v1 下实际存在的 llm_paired_results.json，按病例族报告精度，保留旧批未确认用量和失败记录。
 
 ## Live Git Status (`git status --short`)
 
@@ -34,44 +40,50 @@
  M docs/autopilot/BOARD.json
  M docs/autopilot/BOARD.md
  M docs/autopilot/HISTORY.jsonl
- M src/mdt_demo/research/engine.py
- M src/mdt_demo/research/evaluation.py
- M src/mdt_demo/research/experiments.py
- M src/mdt_demo/research/workflow_designer.py
- M tests/test_evaluation_statistics.py
- M tests/test_llm_archive_evaluation.py
+ M scripts/build_repro_pack.py
+ M scripts/run_llm_benchmark.py
+ M src/mdt_demo/research/archived_scoring.py
+ M src/mdt_demo/research/llm_benchmark.py
+ M src/mdt_demo/research/llm_checkpoint.py
+ M src/mdt_demo/research/provider.py
+?? src/mdt_demo/research/archived_pack.py
+?? src/mdt_demo/research/role_models.py
+?? tests/test_batch_archive_merge.py
+?? tests/test_batch_experiment_controls.py
+?? tests/test_batch_repro_extensions.py
+?? tests/test_batch_role_config.py
 ```
 
 ## Live Diff Stat (`git diff --stat`)
 
 ```text
-docs/autopilot/BOARD.json                  |  10 +-
- docs/autopilot/BOARD.md                    |   6 +-
- docs/autopilot/HISTORY.jsonl               |   1 +
- src/mdt_demo/research/engine.py            |  25 ++
- src/mdt_demo/research/evaluation.py        | 639 ++++++++++++++++++++++-------
- src/mdt_demo/research/experiments.py       |   7 +-
- src/mdt_demo/research/workflow_designer.py |  13 +-
- tests/test_evaluation_statistics.py        | 305 +++++++++++++-
- tests/test_llm_archive_evaluation.py       | 135 +++++-
- 9 files changed, 981 insertions(+), 160 deletions(-)
+docs/autopilot/BOARD.json                 |  10 +-
+ docs/autopilot/BOARD.md                   |   6 +-
+ docs/autopilot/HISTORY.jsonl              |   1 +
+ scripts/build_repro_pack.py               |  12 +-
+ scripts/run_llm_benchmark.py              | 124 ++++++++----
+ src/mdt_demo/research/archived_scoring.py | 307 ++++++++++++++++++++++++------
+ src/mdt_demo/research/llm_benchmark.py    | 174 ++++++++++++-----
+ src/mdt_demo/research/llm_checkpoint.py   |  17 +-
+ src/mdt_demo/research/provider.py         |  39 ++--
+ 9 files changed, 500 insertions(+), 190 deletions(-)
 ```
 
 ## Post-Codex Offline Pytest Check
 
 - **Exit Code**: `0`
 ```text
-........................................................................ [ 19%]
-.....................s.s.s.s.s.......................................... [ 38%]
-.................................................................sssssss [ 57%]
-sssss................................................................... [ 76%]
-........................................................................ [ 95%]
-..................                                                       [100%]
+........................................................................ [ 17%]
+.............................................................s.s.s.s.s.. [ 34%]
+........................................................................ [ 51%]
+.................................ssssssssssss........................... [ 68%]
+........................................................................ [ 86%]
+..........................................................               [100%]
 =============================== warnings summary ===============================
 .venv/lib/python3.11/site-packages/fastapi/testclient.py:1
   /Users/echo/真正的代码库/毕业论文/mdt-demo/.venv/lib/python3.11/site-packages/fastapi/testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.
     from starlette.testclient import TestClient as TestClient  # noqa
 
 -- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
-361 passed, 17 skipped, 1 deselected, 1 warning in 22.22s
+401 passed, 17 skipped, 1 deselected, 1 warning in 23.61s
 ```

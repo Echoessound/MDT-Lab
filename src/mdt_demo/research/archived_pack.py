@@ -13,6 +13,7 @@ from tempfile import TemporaryDirectory
 
 from pydantic import __version__ as pydantic_version
 
+from ..schemas import Decision
 from .blind_review import material_from_frozen
 from .cohort_split import scenario_manifest_lines
 from .engine import SAFE_ERRORS, freeze_context
@@ -54,7 +55,7 @@ def _implementation():
         "archived_pack", "archived_scoring", "publication", "blind_review", "cohort_freeze", "cohort_split",
         "engine", "evaluation", "experiments", "schemas", "temporal_audit", "llm_benchmark",
         "datasets", "canonical_rules", "seeds", "consensus_metrics", "workflow_designer",
-        "provider", "provider_config", "role_models",
+        "provider", "provider_config", "role_models", "pilot_planning", "pilot_endpoints",
     )]
     paths.append(research.parent / "schemas.py")
     cli = root / "scripts" / "build_repro_pack.py"
@@ -103,6 +104,7 @@ def _scenario_records(scores, matrices, cases, archive_entries):
             "execution_source": scores["execution_source"], "source_archive_sha256": source_hashes[sid],
             "trajectory_statuses": {tid: t.get("status") for tid, t in trajectories.items()},
             "trajectory_execution_order": matrix.get("trajectory_execution_order"),
+            "b3_recorded_decision": b3["final_decision"] if b3.get("final_decision") in tuple(Decision) else None,
             "b3_llm_calls": b3.get("llm_calls"), "b3_retry_count": b3.get("retry_count"),
             "b3_error_code": b3.get("error_code") if b3.get("error_code") in SAFE_ERRORS else None,
             "temporal_audit_passed": audit["passed"], "b3_temporal_audit_passed": b3.get("temporal_audit_passed"),
@@ -201,6 +203,7 @@ def export_full_archive_pack(output_dir, scores, provenance, *, cases, matrices,
         if pilot_plan_path is not None:
             config["pilot_plan_sha256"] = provenance["pilot_plan_sha256"]
             config["agreement_report_sha256"] = provenance["agreement_report_sha256"]
+            config["reference_analysis_sha256"] = provenance["reference_analysis_sha256"]
         (staged / "experiment_config.json").write_text(_json(config), encoding="utf-8")
         hashes["experiment_config_sha256"] = _sha(staged / "experiment_config.json")
         export_paper_artifacts(staged, scores, {**provenance, **hashes})

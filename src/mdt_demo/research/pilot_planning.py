@@ -156,6 +156,29 @@ def _audit_trace(frozen, tid, trace):
             and all(_model_context_matches_source(source, trigger.event_id, call["input"]) for call in calls))
 
 
+def _audit_methods(frozen, matrix):
+    """Check the seven recorded readouts against six trajectories before using their audit flags."""
+    methods = {row["method_id"]: row for row in matrix["methods"]}
+    if len(matrix["methods"]) != len(_METHODS) or methods.keys() != set(_METHODS):
+        raise ValueError("归档未完整保留七种方法的计划读数。")
+    trajectories = matrix["trajectories"]
+    for mid, method in methods.items():
+        tid = "B3" if mid == "B2" else mid
+        trace = trajectories[tid]
+        decision = trace["pre_gate_decision"] if mid in ("B0", "B1", "B2") else trace["final_decision"]
+        if (method["trajectory_id"] != tid or method["status"] != trace["status"]
+                or method["execution_source"] != trace["execution_source"]
+                or method.get("gate_applied") is not (mid not in ("B0", "B1", "B2"))
+                or method.get("selected_agents") != trace["selected_agents"]
+                or any(method.get(key, trace[key]) != trace[key] for key in (
+                    "valid_opinions", "failed_calls", "pre_gate_decision"))
+                or method["final_decision"] != decision
+                or method["agent_calls"] != trace["agent_calls"]):
+            raise ValueError("方法读数与独立轨迹不一致。")
+    passed = {tid for tid, trace in trajectories.items() if _audit_trace(frozen, tid, trace)}
+    return methods, passed
+
+
 def _verify_trace(trace, tid, archive, matrix):
     """Recompute the retained meter from individual HTTP attempts and decisions from the report."""
     report = trace.get("report") or {}
@@ -451,24 +474,11 @@ def build_pilot_plan(cohort: Path, archives: list[Path], *, planned_scenarios=(6
             family = matrix["case_family_id"]
             families.add(family)
             seen.add(sid)
-            methods = {row["method_id"]: row for row in matrix["methods"]}
-            if len(matrix["methods"]) != len(_METHODS) or methods.keys() != set(_METHODS):
-                raise ValueError("归档未完整保留七种方法的计划读数。")
+            methods, passed = _audit_methods(frozen, matrix)
             trajectories = matrix["trajectories"]
             traces.extend(trajectories.values())
             for mid, method in methods.items():
-                tid = "B3" if mid == "B2" else mid
-                trace = trajectories[tid]
-                decision = trace["pre_gate_decision"] if mid in ("B0", "B1", "B2") else trace["final_decision"]
-                if (method["trajectory_id"] != tid or method["status"] != trace["status"]
-                        or method["execution_source"] != trace["execution_source"]
-                        or method.get("gate_applied") is not (mid not in ("B0", "B1", "B2"))
-                        or method.get("selected_agents") != trace["selected_agents"]
-                        or method["final_decision"] != decision
-                        or method["agent_calls"] != trace["agent_calls"]):
-                    raise ValueError("方法读数与独立轨迹不一致。")
                 method_states[mid][method["status"]] += 1
-            passed = {tid for tid, trace in trajectories.items() if _audit_trace(frozen, tid, trace)}
             audited += len(passed)
             prompts_checked += sum(len(trajectories[tid]["model_calls"]) for tid in passed)
             eligible = {tid for tid in passed if trajectories[tid]["status"] == "completed"}

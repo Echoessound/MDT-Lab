@@ -17,7 +17,7 @@ from test_research_plan_milestones import _public_resolver, _smart_llm_transport
 
 
 @pytest.fixture
-def pilot_batch(tmp_path, monkeypatch):
+def pilot_batch(tmp_path, monkeypatch, request):
     cohort = tmp_path / "frozen"
     _, manifest, rows = prepare_cohort([("seed", None, 3)], trigger_scope="all", dev_ratio=2 / 3, seed=2026)
     publish_cohort(cohort, manifest_files(manifest, rows))
@@ -33,11 +33,18 @@ def pilot_batch(tmp_path, monkeypatch):
         args.extend(["--scenario-id", sid])
     upstream = _smart_llm_transport()
     attempts = 0
+    b3_fault = getattr(request, "param", None)
 
     def respond(request):
         nonlocal attempts
         attempts += 1
         response = upstream.handle_request(request)
+        if b3_fault:
+            context = json.loads(json.loads(request.content)["messages"][1]["content"])
+            if context["run_id"] == "llm_B3" and (b3_fault == "failed" or context["agent_id"] == "oncology"):
+                payload = response.json()
+                payload["choices"][0]["message"]["content"] = "{}"
+                return httpx.Response(200, json=payload)
         if attempts == 2:
             # The first B1 runs out of budget after this call. Only the rerun has complete usage.
             payload = response.json()
@@ -51,7 +58,7 @@ def pilot_batch(tmp_path, monkeypatch):
     monkeypatch.setattr(sys, "argv", [*args, "--max-requests", "2"])
     assert benchmark.main() == 3
     monkeypatch.setattr(sys, "argv", [*args, "--max-requests", "200", "--resume"])
-    assert benchmark.main() == 0
+    assert benchmark.main() == (1 if b3_fault else 0)
     archive = output / RESULTS
     assert json.loads(archive.read_bytes())["suite_metrics"]["llm_calls"] == attempts
     return cohort, archive

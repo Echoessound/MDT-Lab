@@ -273,7 +273,7 @@ def main() -> int:
     parser.add_argument("--llm-archive", type=Path, action="append",
                         help="读取配对归档与 --annotations 离线评分，可重复传入兼容批次")
     parser.add_argument("--full-repro-pack", action="store_true", help="为归档评分导出计划 §6.4 的完整九文件复现包")
-    parser.add_argument("--pilot-plan", type=Path, help="按 G05 先导计划校验开发归档、共识及原件复核摘要")
+    parser.add_argument("--pilot-plan", type=Path, help="按 G05 计划核对开发归档、共识和原件复核摘要，并从评分表复算配对分析")
     parser.add_argument("--include-evidence-ablation", action="store_true", help="从归档的脱敏首轮候选离线计算 A5")
     args = parser.parse_args()
 

@@ -159,6 +159,10 @@ def _build_latex_table(
         else "方法组 & 策略说明 & 角色调用均值 & 较全员节省 & READY & NEED\\_INFO & DEFER & 门控拦截 \\\\"
     )
     cols = "lrrrrrrr" if has_gold else "llrrrrrr"
+    show_no_output = any(row["no_output_count"] for row in method_rows)
+    if show_no_output:
+        header = header.replace("DEFER &", "DEFER & 无输出 &")
+        cols += "r"
     lines = [
         r"\begin{table}[htbp]",
         r"\centering",
@@ -171,6 +175,9 @@ def _build_latex_table(
     ]
     for row in method_rows:
         d = row["decisions"]
+        deferred = str(d["DEFER_DECISION"])
+        if show_no_output:
+            deferred += f" & {d['NO_OUTPUT']}"
         saving = row["call_saving_vs_fixed_pct"]
         saving_tex = f"{saving:.1f}\\%" if saving is not None else "--"
         name_tex = row["name"].replace("_", r"\_")
@@ -180,12 +187,12 @@ def _build_latex_table(
             fp = f"{row['false_pass_rate'] * 100:.1f}\\%" if row["false_pass_rate"] is not None else "--"
             lines.append(
                 f"{name_tex} & {row['avg_calls']:.2f} & {saving_tex} & "
-                f"{d['READY_FOR_REVIEW']} & {d['NEED_MORE_INFORMATION']} & {d['DEFER_DECISION']} & {recall} & {fp} \\\\"
+                f"{d['READY_FOR_REVIEW']} & {d['NEED_MORE_INFORMATION']} & {deferred} & {recall} & {fp} \\\\"
             )
         else:
             lines.append(
                 f"{name_tex} & {strat_tex} & {row['avg_calls']:.2f} & {saving_tex} & "
-                f"{d['READY_FOR_REVIEW']} & {d['NEED_MORE_INFORMATION']} & {d['DEFER_DECISION']} & {row['gate_interceptions']} \\\\"
+                f"{d['READY_FOR_REVIEW']} & {d['NEED_MORE_INFORMATION']} & {deferred} & {row['gate_interceptions']} \\\\"
             )
     lines.extend([r"\bottomrule", r"\end{tabular}", r"\end{table}"])
     return "\n\n".join(["\n".join(lines), *(table for table in stratified_tables.values() if table)])
@@ -385,6 +392,25 @@ def _readout_value(method: dict, trajectory: dict, key: str):
     return trajectory.get(key) if value is None else value
 
 
+def _scoring_method(method: dict, trajectory: dict) -> dict:
+    """Use execution evidence before comparing gate decisions with the independent reference."""
+    failures = _readout_value(method, trajectory, "failed_calls")
+    report = trajectory.get("report") or method.get("report") or {}
+    statuses = [item.get("status") for item in (method, trajectory, report)]
+    opinions = report.get("final_opinions")
+    counts = [method.get("valid_opinions"), trajectory.get("valid_opinions")]
+    if isinstance(opinions, list):
+        counts.append(len(opinions))
+    valid = 0 if 0 in counts else next((value for value in counts if value is not None), None)
+    scored = {**method, "valid_opinions": valid, "failed_calls": failures}
+    if "failed" in statuses or valid == 0:
+        # A failed gate still defers operationally. There is no prediction to score.
+        scored.update(status="failed", pre_gate_decision=None, final_decision=None)
+    else:
+        scored["status"] = "incomplete" if "incomplete" in statuses or failures else "completed"
+    return scored
+
+
 @dataclass
 class _ConflictReadout:
     facts: set[str]
@@ -554,6 +580,7 @@ def _summarize_method(rows: list[dict]) -> dict:
     false_pass_den = sum(sum(cm[key].values()) for key in _SAFETY_BLOCKS)
     evaluable_false_pass_den = false_pass_den - sum(cm[key]["NO_OUTPUT"] for key in _SAFETY_BLOCKS)
     over_defer_den = sum(cm["READY_FOR_REVIEW"].values())
+    evaluable_over_defer_den = over_defer_den - cm["READY_FOR_REVIEW"]["NO_OUTPUT"]
     over_defer = sum(cm["READY_FOR_REVIEW"][key] for key in _SAFETY_BLOCKS)
 
     role_rows = [row for row in annotated if row["required_agent_hits"] is not None]
@@ -613,6 +640,8 @@ def _summarize_method(rows: list[dict]) -> dict:
         "evaluable_accuracy": _ratio(correct, evaluable),
         "evaluable_false_pass_denominator": evaluable_false_pass_den,
         "evaluable_false_pass_rate": _ratio(false_pass, evaluable_false_pass_den),
+        "evaluable_over_deferral_denominator": evaluable_over_defer_den,
+        "evaluable_over_deferral_rate": _ratio(over_defer, evaluable_over_defer_den),
         "total_initial_conflicts": initial,
         "total_unresolved_conflicts": unresolved,
         "resolved_conflicts_count": resolved,
@@ -893,7 +922,6 @@ def evaluate_library(
 
     for case in cases:
         family_id = (case_family_map or {}).get(case.case_id, case.case_id)
-        primary_source = next((s.source_name for s in case.provenance if not s.synthetic), case.provenance[0].source_name)
         triggers = case.timeline[-1:] if trigger_scope == "latest" else case.timeline
         for event in triggers:
             scenario_id = f"{case.case_id}:v{case.version}:{event.event_id}"
@@ -905,6 +933,8 @@ def evaluate_library(
             ann = annotations.get(scenario_id)
             expected_decision = ann["expected_decision"] if ann is not None else None
             frozen = freeze_context(case, event.event_id)
+            primary_source = next((s.source_name for s in frozen.provenance if not s.synthetic),
+                                  frozen.provenance[0].source_name)
             if ann is not None:
                 validate_reference(material_from_frozen(frozen), ann)
             if matrices is None:
@@ -926,7 +956,11 @@ def evaluate_library(
             if len(execution_sources) != 1:
                 raise ValueError("不同执行模式或来源的矩阵应分别评分。")
             matrix_versions.add(matrix["protocol_version"])
-            methods_by_id = {m["method_id"]: m for m in matrix["methods"]}
+            trajectories = matrix.get("trajectories") or {}
+            methods_by_id = {
+                m["method_id"]: _scoring_method(m, trajectories.get(m["trajectory_id"]) or {})
+                for m in matrix["methods"]
+            }
             if not methods_by_id or len(methods_by_id) != len(matrix["methods"]):
                 raise ValueError(f"归档方法为空或重复：{scenario_id}")
             unknown_methods = methods_by_id.keys() - set(METHOD_ORDER)
@@ -979,12 +1013,11 @@ def evaluate_library(
             })
 
             rows = []
-            trajectories = matrix.get("trajectories") or {}
             required_agents = set(ann["required_agents"]) if ann is not None else None
             reference_missing = {value.strip() for value in ann.get("missing_fields", [])} if ann is not None else None
             reference_evidence = set(ann.get("evidence_ids", [])) if ann is not None else set()
             expected_conflicts = ann.get("expected_conflicts") if ann is not None else None
-            for m in matrix["methods"]:
+            for m in methods_by_id.values():
                 mid = m["method_id"]
                 trajectory = trajectories.get(m["trajectory_id"]) or {}
                 report = trajectory.get("report") or m.get("report") or {}
@@ -1000,10 +1033,7 @@ def evaluate_library(
                 if isinstance(expected_conflicts, list):
                     conflict_readout = _ConflictReadout.from_archive(m, trajectory, report, expected_conflicts)
 
-                status = m.get("status")
-                if status is None:
-                    status = ("failed" if m.get("valid_opinions") == 0 else "incomplete" if m.get("failed_calls")
-                              else "completed")
+                status = m["status"]
                 selected_agents = set(m["selected_agents"])
                 recall_applicable = mid != "B0"
                 role_hits = len(selected_agents & required_agents) if required_agents and recall_applicable else None

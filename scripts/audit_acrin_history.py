@@ -1,12 +1,15 @@
 """Reconcile archived ACRIN development role inputs, including superseded executions."""
 
 from collections import Counter
+import csv
+import io
 from pathlib import Path
 
 from mdt_demo.research import pilot_planning as pilot
 from mdt_demo.research.acrin_timing import registration_event
 from mdt_demo.research.archived_scoring import _read_archive
 from mdt_demo.research.engine import freeze_context
+from mdt_demo.research.evaluation import evaluate_library
 from mdt_demo.research.experiments import digest
 
 # Chronological, ending in the unversioned final archive for each independent batch.
@@ -83,9 +86,44 @@ def _check_snapshot(frozen, tid, trace):
         raise ValueError("先导报告与该方法应保留的截点快照不符。")
 
 
+def _retained_readouts(matrices, cases):
+    """Verify the scored output for every retained dev method, without supplying reference labels."""
+    if any(matrix.get("split") != "dev" for matrix in matrices.values()):
+        raise ValueError("只允许核对开发集归档的评分读数。")
+    selected = {matrix["case_id"]: cases[matrix["case_id"]] for matrix in matrices.values()}
+    scores = evaluate_library(list(selected.values()), matrices=matrices, trigger_scope="archived", annotations={})
+    recorded = {}
+    for sid, matrix in matrices.items():
+        frozen = freeze_context(selected[matrix["case_id"]], matrix["trigger_event_id"])
+        methods, passed = pilot._audit_methods(frozen, matrix)
+        if passed != pilot.TRAJECTORY_SETTINGS.keys():
+            raise ValueError("保留轨迹未全部通过时序复核。")
+        for mid, method in methods.items():
+            recorded[sid, mid] = method
+
+    totals, excluded = Counter(), Counter()
+    for row in csv.DictReader(io.StringIO(scores["scores_csv"], newline="")):
+        mid = row["method_id"]
+        method = recorded.pop((row["scenario_id"], mid), None)
+        if method is None or row["status"] != method["status"]:
+            raise ValueError("评分表与归档方法的覆盖或状态不一致。")
+        valid = method["valid_opinions"]
+        expected = method["final_decision"] if valid else ""
+        if row["final_decision"] != expected:
+            raise ValueError("评分表未正确区分有效意见与零意见兜底。")
+        totals[row["status"]] += 1
+        if not valid and method["final_decision"] == "DEFER_DECISION":
+            excluded[mid] += 1
+    no_output = sum(m["no_output_count"] for m in scores["methods"])
+    if recorded or no_output != totals["failed"]:
+        raise ValueError("评分表的缺失读数与归档失败数不符。")
+    return {"method_rows": totals.total(), "status_counts": dict(totals), "no_output": no_output,
+            "excluded_fallback_deferrals": dict(excluded)}
+
+
 def audit_history(outputs: Path, scope, cases, calibration_ids) -> dict:
     """Verify each execution once by cutoff, trajectory and attempt number across snapshots."""
-    retained, executions, fingerprints = {}, {}, {}
+    retained, executions, fingerprints, final_matrices = {}, {}, {}, {}
     scenarios, before = set(), set()
     for batch, checksums in _RELEASE.items():
         directory = outputs / "experiments" / f"acrin_unseen_dev_deepseek_{batch}_v1"
@@ -117,6 +155,7 @@ def audit_history(outputs: Path, scope, cases, calibration_ids) -> dict:
                         _check_snapshot(frozen, tid, trace)
                         executions[key] = _counts(trace)
         scenarios.update(matrices)
+        final_matrices.update(matrices)
         expected = {(item["scenario"], item["trajectory"], item["number"])
                     for item in archive["attempt_history"]}
         if expected != {key for key in executions if key[0] in matrices}:
@@ -131,6 +170,7 @@ def audit_history(outputs: Path, scope, cases, calibration_ids) -> dict:
         "scenarios": len(scenarios),
         "before_registration_scenarios": len(before),
         "retained": _totals(retained, scenarios),
+        "retained_methods": _retained_readouts(final_matrices, cases),
         "all_attempts": _totals(executions, scenarios),
         "before_registration_retained": _totals(retained, before),
         "before_registration_all_attempts": _totals(executions, before),

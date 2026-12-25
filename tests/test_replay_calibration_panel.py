@@ -201,3 +201,80 @@ def test_publication_never_overwrites_or_exposes_private_consensus(exports, tmp_
     assert not (parent / "subfolder").exists() and [_sha(p) for p in exports] == before
     if location == "symlink":
         assert target.is_symlink()
+
+
+def _check_report(monkeypatch, capsysbinary, files, *options, code=0):
+    monkeypatch.setattr(sys, "argv", ["replay", "--annotations", str(files[0]),
+                                     "--adjudications", str(files[1]), *map(str, options)])
+    assert replay.main() == code
+    out, err = capsysbinary.readouterr()
+    if code == 2:
+        assert not out and "复核失败" in err.decode()
+        assert all(secret not in err for secret in (b"private-", b"LUNG-SYN", b"chair", str(files[0].parent).encode()))
+    else:
+        assert not err and out.endswith(b"\n")
+    return out
+
+
+def test_report_anchor_detects_changed_original_even_if_consensus_is_identical(exports, tmp_path, monkeypatch, capsysbinary):
+    def run(*options, code=0):
+        return _check_report(monkeypatch, capsysbinary, exports, *options, code=code)
+
+    report = run()
+    anchor = hashlib.sha256(report).hexdigest().upper()
+    output = tmp_path / "consensus.jsonl"
+    assert run("--expected-report-sha256", anchor, "--consensus-out", output) == report
+    files = (*exports, output)
+    before = [(p.stat().st_mtime_ns, _sha(p)) for p in files]
+    assert run("--verify-consensus", output, "--expected-report-sha256", anchor) == report
+    assert [(p.stat().st_mtime_ns, _sha(p)) for p in files] == before
+    rows = _records(exports[0])
+    rows[1]["rationale"] = "private-revision"
+    exports[0].write_bytes(_jsonl(rows))
+    revised = run("--verify-consensus", output)
+    assert revised != report and json.loads(revised)["consensus_sha256"] == _sha(output)
+    run("--verify-consensus", output, "--expected-report-sha256", anchor, code=2)
+    for stale in (anchor, "", "private-invalid", hashlib.sha256(revised.rstrip()).hexdigest()):
+        run("--consensus-out", tmp_path / "new" / "result.jsonl", "--expected-report-sha256", stale, code=2)
+    assert not (tmp_path / "new").exists() and _sha(output) == before[-1][1]
+
+
+@pytest.mark.parametrize("fault", ["missing", "newline", "symlink", "directory", "pending", "dangling"])
+def test_verify_rejects_stale_or_nonregular_consensus(exports, tmp_path, monkeypatch, capsysbinary, fault):
+    def run(*options, code=0):
+        return _check_report(monkeypatch, capsysbinary, exports, *options, code=code)
+
+    saved = tmp_path / "saved.jsonl"
+    target = tmp_path / "compare.jsonl"
+    run("--consensus-out", saved)
+    before = (saved.stat().st_mtime_ns, _sha(saved))
+    if fault in ("pending", "dangling"):
+        exports[1].write_bytes(b"")
+        assert run("--verify-consensus", target, code=3) == run(code=3)
+        if fault == "pending":
+            target = saved
+        else:
+            target.symlink_to(tmp_path / "missing")
+    elif fault == "symlink":
+        target.symlink_to(saved)
+    elif fault == "directory":
+        target.mkdir()
+    elif fault == "newline":
+        target.write_bytes(saved.read_bytes().replace(b"\n", b"\r\n"))
+    run("--verify-consensus", target, code=2)
+    assert (saved.stat().st_mtime_ns, _sha(saved)) == before
+    if fault == "missing":
+        assert not target.exists()
+    if fault in ("dangling", "symlink"):
+        assert target.is_symlink()
+
+
+def test_cli_rejects_writing_while_verifying(exports, tmp_path, monkeypatch, capsys):
+    target = tmp_path / "result.jsonl"
+    monkeypatch.setattr(sys, "argv", ["replay", "--annotations", str(exports[0]),
+                                     "--adjudications", str(exports[1]), "--verify-consensus", str(target),
+                                     "--consensus-out", str(target)])
+    with pytest.raises(SystemExit) as error:
+        replay.main()
+    assert error.value.code == 2 and not target.exists()
+    assert "--verify-consensus" in capsys.readouterr().err

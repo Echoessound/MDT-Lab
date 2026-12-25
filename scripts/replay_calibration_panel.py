@@ -10,6 +10,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import stat
 import sys
 from tempfile import NamedTemporaryFile, TemporaryDirectory
 
@@ -140,11 +141,28 @@ def _publish(path, raw):
         os.link(stage.name, path)
 
 
+def _verify_consensus(path, consensus):
+    """A pending round must have no published file, even a dangling link."""
+    if path.suffix.lower() != ".jsonl":
+        raise ValueError("invalid consensus suffix")
+    try:
+        mode = path.lstat().st_mode
+    except FileNotFoundError:
+        if consensus is None:
+            return
+        raise
+    if consensus is None or not stat.S_ISREG(mode) or path.read_bytes() != consensus:
+        raise ValueError("unexpected or mismatched consensus")
+
+
 def main():
     parser = argparse.ArgumentParser(description="离线复核工作台导出的五个开发校准截点，仅打印汇总。")
     parser.add_argument("--annotations", type=Path, required=True, help="工作台初标导出 JSONL")
     parser.add_argument("--adjudications", type=Path, required=True, help="人工裁决导出 JSONL，无裁决时为空文件")
-    parser.add_argument("--consensus-out", type=Path, help="全部完成时另存完整参考，须为新文件")
+    parser.add_argument("--expected-report-sha256", help="核对独立保留的工作台汇总摘要，包括原件和任务指纹")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--verify-consensus", type=Path, help="只读比对已有共识，未完成时要求该文件不存在")
+    mode.add_argument("--consensus-out", type=Path, help="全部完成时另存完整参考，须为新文件")
     args = parser.parse_args()
     try:
         tasks, raw = calibration._verified_tasks()
@@ -152,12 +170,18 @@ def main():
             raise ValueError("same source")
         result, consensus = _replay(tasks, args.annotations.read_bytes(), args.adjudications.read_bytes())
         result["tasks_sha256"] = _sha(raw)
-        if consensus is not None and args.consensus_out:
+        # Bind the exact stdout bytes, including the final LF, before any publication.
+        report = (json.dumps(result, ensure_ascii=False, sort_keys=True, indent=2, allow_nan=False) + "\n").encode()
+        if args.expected_report_sha256 is not None and args.expected_report_sha256.lower() != _sha(report):
+            raise ValueError("report changed")
+        if args.verify_consensus is not None:
+            _verify_consensus(args.verify_consensus, consensus)
+        elif consensus is not None and args.consensus_out:
             _publish(args.consensus_out, consensus)
-    except (APIError, OSError, ValueError, KeyError, TypeError, AttributeError, OverflowError, RecursionError):
-        print("复核失败。请核对校准范围、两份原件、初标绑定、仲裁人和输出位置。", file=sys.stderr)
+    except (APIError, OSError, ValueError, KeyError, TypeError, AttributeError, OverflowError, RuntimeError):
+        print("复核失败。请核对校准范围、两份原件、初标绑定、仲裁人、汇总摘要和共识文件。", file=sys.stderr)
         return 2
-    print(json.dumps(result, ensure_ascii=False, sort_keys=True, indent=2, allow_nan=False))
+    sys.stdout.buffer.write(report)
     return 0 if consensus is not None else 3
 
 

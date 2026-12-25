@@ -9,7 +9,7 @@ import re
 
 from pydantic import ValidationError
 
-from . import blind_review, evaluation
+from . import blind_review, evaluation, pilot_endpoints
 from .cohort_freeze import inside_frozen_cohort, replay_frozen_split
 from .cohort_split import scenario_manifest_lines
 from .engine import WorkflowError, _review_input, detect_conflicts, freeze_context, route_case, source_conflicts
@@ -374,9 +374,16 @@ def _pilot_binding(path: Path, entries: list[dict], reference_sha: str, selected
             or plan.get("annotated_scenarios") != count or len(selected) != count
             or any(not row.get("input_sha256") for row in selected.values())):
         raise ValueError("G05 绑定评分要求每个开发截点均具有材料指纹已核对的参考。")
-    if not plan.get("latest_trajectory_count") or plan.get("temporal_audit_passed") != plan["latest_trajectory_count"]:
+    if (plan.get("latest_trajectory_count") != count * len(TRAJECTORY_SETTINGS)
+            or plan.get("temporal_audit_passed") != plan["latest_trajectory_count"]):
         raise ValueError("G05 开发轨迹尚未全部通过时序复核。")
-    return {"pilot_plan_sha256": plan_sha, "agreement_report_sha256": report_sha}
+    analysis = plan.get("reference_analysis")
+    if not isinstance(analysis, dict):
+        raise ValueError("G05 先导计划缺少独立参考分析。")
+    return {
+        "pilot_plan_sha256": plan_sha, "agreement_report_sha256": report_sha,
+        "reference_analysis_sha256": digest({k: v for k, v in analysis.items() if k != "implementation_sha256"}),
+    }
 
 
 def score_llm_archive(archive_path: Path | Sequence[Path], annotations_path: Path, output_dir: Path, *,
@@ -393,6 +400,9 @@ def score_llm_archive(archive_path: Path | Sequence[Path], annotations_path: Pat
         targets = FULL_PACK_FILES
     protected = {p.resolve() for p in (*archive_paths, annotations_path, *(cohort_inputs or []))}
     if pilot_plan_path is not None:
+        # Planning also uses this module's archive reader.
+        from .pilot_planning import _audit_methods, _reconcile_attempts
+
         protected.add(pilot_plan_path.resolve())
     if inside_frozen_cohort(output_dir) or any((output_dir / n).resolve() in protected or
                                                inside_frozen_cohort((output_dir / n).resolve().parent) for n in targets):
@@ -402,6 +412,8 @@ def score_llm_archive(archive_path: Path | Sequence[Path], annotations_path: Pat
     entries, splits, manifests = [], set(), set()
     for path in archive_paths:
         archive, entry = _read_archive(path, include_evidence_ablation)
+        if pilot_plan_path is not None:
+            _reconcile_attempts(archive)
         dataset, batch = archive["dataset"], archive["matrices"]
         if matrices.keys() & batch.keys():
             raise ValueError("归档间含重复截点。")
@@ -446,7 +458,7 @@ def score_llm_archive(archive_path: Path | Sequence[Path], annotations_path: Pat
         raise ValueError("该归档已保存每个截点的冻结病例，无需另外传入来源文件。")
     cases.update(originals)
     execution_source = entries[0]["execution_source"]
-    a5_rows = {}
+    a5_rows, audited_sources = {}, {}
     for sid, matrix in matrices.items():
         case = cases.get((matrix["case_id"], matrix["case_version"]))
         trigger = matrix["trigger_event_id"]
@@ -457,6 +469,12 @@ def score_llm_archive(archive_path: Path | Sequence[Path], annotations_path: Pat
                 or ("frozen_input_sha256" in matrix and
                     matrix["frozen_input_sha256"] != digest(frozen.model_dump(mode="json")))):
             raise ValueError(f"{sid} 的冻结输入与同一病例版本的可见材料不一致。")
+        if pilot_plan_path is not None:
+            _, passed = _audit_methods(frozen, matrix)
+            if passed != TRAJECTORY_SETTINGS.keys():
+                raise ValueError("G05 评分归档未通过逐轨迹的独立时序复核。")
+            primary = next((source for source in frozen.provenance if not source.synthetic), frozen.provenance[0])
+            audited_sources[sid] = primary.source_name
         if include_evidence_ablation:
             row = derive_evidence_ablation_row({**matrix, "frozen_case": frozen})
             if row["status"] == "derived":
@@ -475,8 +493,15 @@ def score_llm_archive(archive_path: Path | Sequence[Path], annotations_path: Pat
     scores = evaluation.evaluate_library(
         list(cases.values()), annotations=selected, matrices=matrices, case_family_map=family_map,
         trigger_scope="archived",
-        evidence_ablation_decisions={sid: row["final_decision"] for sid, row in a5_rows.items()},
+        evidence_ablation_decisions={
+            sid: row["final_decision"] if row["valid_opinions"] else None for sid, row in a5_rows.items()
+        },
     )
+    if pilot_plan_path is not None:
+        analysis = pilot_endpoints.analyze_scored_references(scores["scores_csv"], audited_sources)
+        if digest(analysis) != binding["reference_analysis_sha256"]:
+            raise ValueError("从评分表复算的配对分母、差值或分层结果与 G05 先导计划不一致。")
+        scores["reference_analysis"] = analysis
     provenance = {
         **_merge_provenance(entries),
         "execution_source": execution_source,

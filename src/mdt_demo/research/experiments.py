@@ -287,7 +287,8 @@ def export_paper_artifacts(output_dir: Path, evaluation: dict, provenance: dict 
         "paired_statistics": evaluation["paired_statistics"],
         **{
             key: evaluation[key]
-            for key in ("stratified_evaluation", "stratified_latex_tables", "conflict_scoring_rules")
+            for key in ("stratified_evaluation", "stratified_latex_tables", "conflict_scoring_rules",
+                        "reference_analysis")
             if key in evaluation
         },
         "error_analysis_count": len(evaluation.get("error_analysis", [])),

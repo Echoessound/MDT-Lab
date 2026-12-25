@@ -250,7 +250,11 @@ Agent 群页复用真实 `/cases`、`/runs`、`/audit` 和 `/events`，展示特
 
 评分与保存共用校验。材料指纹冲突返回 `409 ANNOTATION_INPUT_MISMATCH`，引用超出可见范围返回 `422 ANNOTATION_EVIDENCE_OUT_OF_SCOPE`，跨编号覆盖已有参考返回 `409 ANNOTATION_REVIEWER_CONFLICT`。无指纹的历史参考可继续评分，CLI 的统计摘要会单列有材料指纹的参考数。
 
-评测协议 `mdt-library-eval-v2` 返回八组方法及五项配对对比，门控对比是 B3/B2，语义补齐对比是 B3/A2。各对比提供 `metric_numerator`、`metric_denominator`、可评截点及病例族数。零分母时 `point_estimate` 为 null，少于两个可评病例族时区间上下界为 null。`mcnemar_status` 取 `ok`、`no_annotations` 或 `repeated_family`，并附两组中仅一方正确的配对数。错误放行和过度暂缓另有逐方法分子与分母；带参考标注时另返回 `macro_f1`、`confusion_matrix`、`missing_field_f1` 及逐例误差归因 `error_analysis` / `error_analysis_csv`。
+评测协议 `mdt-library-eval-v3` 的 Mock 矩阵含八种方法和五项对比。配对 LLM 归档含七种方法，缺少 A2 时语义补齐对比标为 `not_applicable`。归档有可用首轮候选且开启证据消融时，另列 B3/A5。各对比提供 `metric_numerator`、`metric_denominator`、可评截点数及病例族数。分母为零时 `point_estimate` 为 `null`，少于两个可评病例族时区间上下界为 `null`。`mcnemar_status` 取 `ok`、`no_annotations`、`repeated_family` 或 `not_applicable`。
+
+运行失败或零份有效意见时，评分表的门控前后决定留空，混淆矩阵和误差表记为 `NO_OUTPUT`。有有效决定的部分完成读数保留，并计入执行失败率。错误放行与过度暂缓分别用 `false_pass_denominator`、`over_deferral_denominator` 表示有相应参考类别的计划数。加 `evaluable_` 前缀的分母和比率只计有输出的读数。带参考标注时还返回 `macro_f1`、`confusion_matrix`、`missing_field_f1` 及逐例归因 `error_analysis` 和 `error_analysis_csv`。
+
+`paired_statistics` 的 `paired_scenarios` 统计两种方法均有记录的截点，包含执行失败。B3/B2 的门控拦截比例以 B2 拟放行数为分母。离线评分指定 `--pilot-plan` 时，统计摘要另有按参考类别和完整配对计算的 `reference_analysis`。详见 [G05 先导复核](G05先导复核.md#从原件复算共识和配对差)。
 
 ## 多人盲标仲裁与独立时间边界审计
 

@@ -4,11 +4,11 @@
   "codex_binary": "/Users/echo/.local/bin/codex",
   "codex_model": "gpt-6.2-sol",
   "max_attempts_per_wp": 2,
-  "state": "READY_FOR_CODEX",
+  "state": "AWAITING_ANTIGRAVITY_REVIEW",
   "active_wp": "WP-3",
-  "updated_at": "2026-12-16T00:11:23+08:00",
-  "last_codex_started_at": "2026-12-10T09:56:57+08:00",
-  "last_codex_finished_at": "2026-12-10T10:10:32+08:00",
+  "updated_at": "2026-12-16T06:19:49+08:00",
+  "last_codex_started_at": "2026-12-16T00:19:39+08:00",
+  "last_codex_finished_at": "2026-12-16T06:19:49+08:00",
   "last_codex_exit_code": 0,
   "work_packages": [
     {
@@ -54,8 +54,8 @@
     {
       "id": "WP-3",
       "title": "Multi-archive batch merging, full 9-file §6.4 pack, interleaving, rule-hints ablation & role config",
-      "status": "queued",
-      "attempts": 0,
+      "status": "awaiting_review",
+      "attempts": 1,
       "max_attempts": 2,
       "completed_commit": null,
       "target_files": [
