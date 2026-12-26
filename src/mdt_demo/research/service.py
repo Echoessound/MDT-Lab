@@ -239,6 +239,9 @@ class ResearchService:
     def export_panel_adjudication_jsonl(self) -> str:
         return self.review_panel.export_adjudication_jsonl()
 
+    def export_panel_consensus_jsonl(self) -> str:
+        return self.review_panel.export_consensus_jsonl()
+
     def temporal_audit_run(self, run_id: str) -> dict:
         report = self.report(run_id)
         request, _ = self.store.run_input(run_id)

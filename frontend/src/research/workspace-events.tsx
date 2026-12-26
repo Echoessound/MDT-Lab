@@ -35,10 +35,9 @@ export function WorkspaceEvents({ events, trigger, isPinned = true, onTrigger, o
   return <section className="panel workspace-event-panel" aria-label="病程事件">
     <div className="workspace-section-heading">
       <div>
-        <h2>纵向病程事件时间线</h2>
+        <h2>病程事件时间线</h2>
         <span className="workspace-meta">
-          共 {events.length} 条 · {isPinned ? `已纳入截点前 ${includedCount} 条` : '当前为全病程视图'}
-          {excludedCount > 0 ? ` · 截点后屏蔽 ${excludedCount} 条未来事件` : ''}
+          共 {events.length} 条 · {isPinned ? `纳入 ${includedCount}${excludedCount > 0 ? ` · 屏蔽 ${excludedCount}` : ''}` : '全病程'}
         </span>
       </div>
       <button

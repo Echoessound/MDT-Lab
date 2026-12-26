@@ -260,7 +260,7 @@ Agent 群页复用真实 `/cases`、`/runs`、`/audit` 和 `/events`，展示特
 
 | 请求 | 响应与约束 |
 | --- | --- |
-| `GET /api/v2/review-panel/tasks?annotator_id=…` | 返回各截点提交人数、`own_submitted` 与 `adjudicated` 状态，不暴露同行标注内容。 |
+| `GET /api/v2/review-panel/tasks?annotator_id=…` | 返回各截点提交人数、`own_submitted`、`adjudicated`、`disputed` 与 `resolved` 状态，不暴露同行标注内容。 |
 | `GET /api/v2/review-panel/own?scenario_id=…&annotator_id=…` | 仅返回当前标注人本人在该截点的独立初标；无记录返回 `data: null`。 |
 | `PUT / DELETE /api/v2/review-panel/submissions/{scenario_id}` | 按 `annotator_id` 保存或撤回，删除时编号放查询参数。同截点的初标及仲裁共用材料指纹和协议。新增、变更或撤回初标会撤销当前裁决。 |
 | `GET /api/v2/review-panel/agreement` | 按初标统计一致性。争议队列比较流程标签、专科、缺项、证据及冲突，逐项返回 `disagreement_types` 和 `submissions_sha256`。 |
@@ -268,6 +268,7 @@ Agent 群页复用真实 `/cases`、`/runs`、`/audit` 和 `/events`，展示特
 | `PUT / DELETE /api/v2/review-panel/adjudications/{scenario_id}` | 至少两份初标存在分歧时才可裁决。仲裁人不得参与该截点初标，须填写理由。提交 `submissions_sha256` 可检查草稿是否过期，初标变化时返回 `409 REVIEW_SUBMISSIONS_CHANGED`。 |
 | `GET /api/v2/review-panel/export/annotations.jsonl` | 下载全库当前初标，每行含 `panel_format_version=2`。同一截点可有多行。 |
 | `GET /api/v2/review-panel/export/adjudication.jsonl` | 仅导出有效的人工裁决，不含多人一致项。五截点开发校准的完整参考见 [G03 工作台复核](G03工作台盲标复核.md)。 |
+| `GET /api/v2/review-panel/export/consensus.jsonl` | 合并导出多人一致与有效人工裁决共识，不含单人标注兜底。 |
 | `GET /api/v2/runs/{run_id}/temporal-audit` | 按运行创建时保存的请求选择原病例版本和截点，独立核查快照时间线、`unplaced_records`、证据注册表、意见引用、同日顺序及研究问题未来日期。ACRIN 6668 报告另查登记时点和患者字段。 |
 
 工作台冲突字段 `expected_conflicts` 省略表示未评估，显式 `[]` 表示已确认无冲突。冲突项有分歧时，仲裁省略该字段返回 `422 CONFLICT_REVIEW_REQUIRED`。双方已明确且一致时，裁决其他分歧可沿用原冲突判断。初标摘要包含理由，排除创建和更新时间，列表重排不改变绑定。旧客户端未提交摘要时，服务端只能绑定保存时的初标。

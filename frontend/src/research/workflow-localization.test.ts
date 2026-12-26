@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { jumpResults } from '../console/navigation';
 import { researchKeys } from './query-keys';
-import { ablationMatrixSchema, agreementReportSchema, annotationSchema, blindMaterialSchema, attachmentSchema, consensusMetricsSchema, customAgentSchema, dataCapabilitySchema, imagingPipelineSchema, libraryEvaluationSchema, longitudinalDynamicsSchema, orchestrationArtifactSchema, orchestrationRunSchema, reportSchema, routingModeSchema, temporalAuditSchema, workflowPlanSchema, workflowTemplateDetailSchema } from './schemas';
+import { ablationMatrixSchema, agreementReportSchema, annotationSchema, blindMaterialSchema, attachmentSchema, consensusMetricsSchema, customAgentSchema, dataCapabilitySchema, imagingPipelineSchema, libraryEvaluationSchema, longitudinalDynamicsSchema, multiRaterSubmissionSchema, orchestrationArtifactSchema, orchestrationRunSchema, reportSchema, reviewPanelTaskSchema, routingModeSchema, temporalAuditSchema, workflowPlanSchema, workflowTemplateDetailSchema, type ResearchCase } from './schemas';
 import contract from '../../tests/fixtures/research-contract.json';
-import { toggleCutoffTrigger } from './workspace-case';
+import { checkCutoffRegistration, toggleCutoffTrigger } from './workspace-case';
 import { computeSlideDirection } from './workspace-controls';
 import {
   clinicalCaseTitle,
@@ -578,5 +578,144 @@ describe('workflow designer, imaging pipeline, and ablation schemas', () => {
       artifacts: [art],
     });
     expect(run.artifacts[0].kind).toBe('markdown');
+  });
+
+  it('checks ACRIN A0 registration visibility before running a cutoff', () => {
+    const acrinCase: ResearchCase = {
+      case_id: 'ACRIN-001',
+      title: 'ACRIN 病例',
+      disease: '肺癌',
+      case_kind: 'public_research' as const,
+      version: 1,
+      patient: { age: 62, sex: 'male' },
+      current_question: null,
+      provenance: [{
+        source_name: 'tcia_acrin_6668',
+        source_url: null,
+        dataset_version: 'ACRIN 6668 v2 / clinical file set 1',
+        license: 'TCIA',
+        synthetic: false,
+      }],
+      unplaced_records: [],
+      data_notes: [],
+      timeline: [
+        {
+          event_id: 'A1_pre', occurred_at: '2000-01-01', event_type: 'imaging' as const,
+          title: '基线前影像', facts: { imaging_complete: true }, source: 'tcia_acrin_6668',
+          source_record_id: 'A1_1', synthetic_extension: false, confidence: 'source_record', introduced_in_version: 1,
+          source_fields: {},
+        },
+        {
+          event_id: 'A0_00002_register', occurred_at: '2000-01-10', event_type: 'observation' as const,
+          title: '入组登记', facts: { offset_days: 14619 }, source: 'tcia_acrin_6668',
+          source_record_id: 'A0_00002', synthetic_extension: false, confidence: 'source_record', introduced_in_version: 1,
+          source_fields: { offset_days: 'A0e17d' },
+        },
+        {
+          event_id: 'E003', occurred_at: '2000-01-20', event_type: 'follow_up' as const,
+          title: '随访', facts: { follow_up_complete: true }, source: 'tcia_acrin_6668',
+          source_record_id: 'F_1', synthetic_extension: false, confidence: 'source_record', introduced_in_version: 1,
+          source_fields: {},
+        },
+      ],
+    };
+    expect(checkCutoffRegistration(acrinCase, 'A1_pre')).toEqual({ runnable: false, registrationEventId: 'A0_00002_register' });
+    expect(checkCutoffRegistration(acrinCase, 'A0_00002_register')).toEqual({ runnable: true, registrationEventId: 'A0_00002_register' });
+    expect(checkCutoffRegistration(acrinCase, 'E003')).toEqual({ runnable: true, registrationEventId: 'A0_00002_register' });
+    expect(checkCutoffRegistration({ ...acrinCase, provenance: [] }, 'A1_pre')).toEqual({ runnable: true, registrationEventId: null });
+  });
+
+  it('preserves omitted vs explicit empty expected_conflicts and validates v3 stratified evaluation', () => {
+    const omitted = multiRaterSubmissionSchema.parse({
+      scenario_id: 'LUNG-SYN-003:v1:E004',
+      case_id: 'LUNG-SYN-003',
+      case_version: 1,
+      trigger_event_id: 'E004',
+      annotator_id: 'rater_1',
+      protocol_version: 'annotation-protocol-v1',
+      required_agents: ['oncology'],
+      expected_decision: 'DEFER_DECISION',
+      rationale: '待复核',
+      created_at: '2026-12-26T00:00:00Z',
+      updated_at: '2026-12-26T00:00:00Z',
+    });
+    expect(omitted.expected_conflicts).toBeUndefined();
+
+    const confirmedNone = multiRaterSubmissionSchema.parse({ ...omitted, expected_conflicts: [] });
+    expect(confirmedNone.expected_conflicts).toEqual([]);
+
+    const task = reviewPanelTaskSchema.parse({
+      scenario_id: 'LUNG-SYN-003:v1:E004',
+      case_id: 'LUNG-SYN-003',
+      case_version: 1,
+      trigger_event_id: 'E004',
+      submission_count: 2,
+      own_submitted: true,
+      adjudicated: false,
+      disputed: true,
+      resolved: false,
+    });
+    expect(task.disputed).toBe(true);
+    expect(task.resolved).toBe(false);
+
+    const v3Method = {
+      method_id: 'B3', name: 'B3', category: '核心', routing_strategy: '事件路由',
+      scenario_count: 2, total_calls: 4, avg_calls: 2.0, avg_discussion_rounds: 0,
+      call_saving_vs_fixed_pct: 50,
+      decisions: { READY_FOR_REVIEW: 1, NEED_MORE_INFORMATION: 1, DEFER_DECISION: 0, NO_OUTPUT: 0 },
+      gate_interceptions: 0, annotated_count: 1, specialist_recall: 1.0,
+      false_pass_rate: 0.0, false_pass_count: 0, false_pass_denominator: 1,
+      over_deferral_rate: 0.0, over_deferral_count: 0, over_deferral_denominator: 0,
+      accuracy: 1.0, conflict_fact_f1: 1.0, key_evidence_recall: 1.0,
+    };
+    const evalV3 = libraryEvaluationSchema.parse({
+      protocol_version: 'mdt-library-eval-v3',
+      execution_mode: 'mock',
+      trigger_scope: 'all',
+      family_count: 1,
+      scenario_count: 2,
+      annotated_scenario_count: 1,
+      memory_impact_scenarios: null,
+      methods: [v3Method],
+      stratified_evaluation: {
+        by_trigger_event_type: [{
+          stratum: 'imaging', scenario_count: 1, family_count: 1, annotated_scenario_count: 1, methods: [v3Method],
+        }],
+      },
+      stratified_latex_tables: { by_trigger_event_type: '\\begin{table}\\end{table}' },
+      scenarios: [],
+      paired_statistics: {
+        bootstrap_resamples: 1000,
+        bootstrap_seed: 2026,
+        cluster_unit: 'case_family_id',
+        family_count: 1,
+        sample_size_note: '样本提示',
+        contrasts: [{
+          contrast_id: 'B3_vs_A5',
+          label: 'B3 vs A5',
+          metric_name: '差异率',
+          point_estimate: null,
+          ci_low: null,
+          ci_high: null,
+          unit: '%',
+          discordant_scenarios: 0,
+          total_scenarios: 2,
+          eligible_scenarios: 0,
+          eligible_family_count: 0,
+          metric_numerator: 0,
+          metric_denominator: 0,
+          mcnemar_status: 'not_applicable',
+          annotated_pairs: 0,
+          b3_only_correct: 0,
+          comparator_only_correct: 0,
+          mcnemar_exact_p: null,
+          interpretation: '无可用重放',
+        }],
+      },
+      latex_table: '\\begin{table}\\end{table}',
+      scores_csv: 'scenario_id,method_id\n',
+    });
+    expect(evalV3.paired_statistics?.contrasts[0].mcnemar_status).toBe('not_applicable');
+    expect(evalV3.stratified_evaluation?.by_trigger_event_type[0].stratum).toBe('imaging');
   });
 });

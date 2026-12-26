@@ -132,10 +132,10 @@ export function CollaborationGraph({ run, onEvidence }: GraphProps) {
   return <section className="panel console-graph" aria-label="协作流程">
     <div className="model-section-heading">
       <div>
-        <h2>多智能体序贯协同拓扑图</h2>
-        <p className="muted">点击任意流程节点或专科卡片，下方将滑入对应的证据引用、分歧协商及门控核验明细</p>
+        <h2>序贯协同拓扑</h2>
+        <p className="muted">点击节点查看证据与门控明细</p>
       </div>
-      <span className="pill outline">{run.mode === 'mock' ? '本地规则仿真' : '大模型智能推演'}</span>
+      <span className="pill outline">{run.mode === 'mock' ? '规则仿真' : '大模型'}</span>
     </div>
     <div className="console-flow" role="group" aria-label="选择流程节点" aria-controls={inspector}>
       <div className="console-flow-stage">

@@ -241,8 +241,8 @@ export function AutomatedWorkflowBlueprint({
     <section className="panel workflow-card" aria-label="案例自适应医疗流程蓝图">
       <div className="workspace-section-heading">
         <div>
-          <h2>当前截点的审阅计划</h2>
-          <p className="muted">以下是根据可见病程生成的建议。实际参与专科可在「专科调度依据」中查看。</p>
+          <h2>当前截点审阅计划</h2>
+          <p className="muted">截断边界与派生完备度对比</p>
         </div>
         <span className={`pill ${complexityBadge}`}>{plan.complexity_label}</span>
       </div>
@@ -364,9 +364,9 @@ export function AblationExperimentMatrix({ matrix }: { matrix: AblationMatrix })
       <div className="workspace-section-heading">
         <div>
           <h2>规则仿真方法对照</h2>
-          <p className="muted">按当前病例版本和截点运行标准 Mock。B2 与 B3 共享同一批意见。聚合时采用相对多数，平票暂缓，无有效意见时记为无输出。</p>
+          <p className="muted">相对多数聚合 · 平票暂缓 · B2/B3 同轨迹</p>
         </div>
-        <span className="pill soft">B3 调用 {matrix.routed_total_calls} 次，固定全员 A3 调用 {matrix.fixed_total_calls} 次，节省率 {matrix.call_saving_pct}%</span>
+        <span className="pill soft">B3 {matrix.routed_total_calls} vs A3 {matrix.fixed_total_calls} 次（↓ {matrix.call_saving_pct}%）</span>
       </div>
 
       <div className="workspace-table-scroll">

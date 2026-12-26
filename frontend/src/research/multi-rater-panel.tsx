@@ -8,13 +8,16 @@ import type { AgreementReport, BlindMaterial, MultiRaterSubmission, ReviewPanelT
 import { PageLinks, pageSlice } from './workspace-controls';
 import { factKeyLabel } from './zh-dict';
 import { assignedQueue, parseBlindAssignment, rememberAssignment, restoreAssignment, type BlindAssignment } from './blind-assignment';
+import { ConflictAssessmentControl, initialConflictState, serializeConflictState, type ConflictMode } from './conflict-assessment';
 
 type Decision = MultiRaterSubmission['expected_decision'];
 
 const disagreementLabels: Record<string, string> = {
-  decision: '流程标签分歧',
-  required_agents: '必要专科分歧',
-  missing_fields: '缺失字段分歧',
+  decision: '流程标签',
+  required_agents: '必要专科',
+  missing_fields: '缺失字段',
+  evidence_ids: '引用证据',
+  expected_conflicts: '同日冲突',
 };
 
 function toggle<T>(values: T[], value: T) {
@@ -34,9 +37,17 @@ function MultiRaterForm({ task, reviewer, material, existing, onChanged, onSaved
   const [roles, setRoles] = useState<Role[]>(existing?.required_agents ?? []);
   const [evidence, setEvidence] = useState(existing?.evidence_ids ?? []);
   const [missing, setMissing] = useState(existing?.missing_fields.join('\n') ?? '');
+  const initConflict = initialConflictState(existing?.expected_conflicts);
+  const [conflictMode, setConflictMode] = useState<ConflictMode>(initConflict.mode);
+  const [conflictText, setConflictText] = useState(initConflict.text);
   const [rationale, setRationale] = useState(existing?.rationale ?? '');
   const [autoAdvance, setAutoAdvance] = useState(true);
   const ownKey = researchKeys.reviewPanelOwn(task.scenario_id, reviewer);
+  const allEvidenceIds = material.events.flatMap(ev => Object.keys(ev.facts).map(k => `${ev.event_id}:${k}`));
+  const conflictPayload = serializeConflictState(conflictMode, conflictText);
+  const conflictRequired = existing?.expected_conflicts !== undefined;
+  const conflictBlocked = (conflictRequired && conflictMode === 'unassessed')
+    || (conflictMode === 'present' && (!conflictPayload || conflictPayload.length === 0));
 
   const save = useMutation({
     mutationFn: (label: Decision) => researchApi.saveReviewSubmission(task.scenario_id, {
@@ -49,6 +60,7 @@ function MultiRaterForm({ task, reviewer, material, existing, onChanged, onSaved
       required_agents: roles,
       expected_decision: label,
       missing_fields: [...new Set(missing.split(/\r?\n/).map(field => field.trim()).filter(Boolean))],
+      ...(conflictPayload !== undefined ? { expected_conflicts: conflictPayload } : {}),
       rationale: rationale.trim(),
     }),
     onSuccess: record => {
@@ -76,12 +88,12 @@ function MultiRaterForm({ task, reviewer, material, existing, onChanged, onSaved
       <section className="panel blind-material-panel">
         <div className="workspace-section-heading">
           <div>
-            <h2>截点盲审材料（严格屏蔽同行意见与系统预测）</h2>
+            <h2>截点盲审材料</h2>
             <p className="muted">
-              {task.case_id} · v{task.case_version} · 截至 {material.events.at(-1)?.occurred_at}（{task.trigger_event_id}）
+              {task.case_id} · v{task.case_version} · {material.events.at(-1)?.occurred_at}（{task.trigger_event_id}）
             </p>
           </div>
-          <span className="pill outline">{material.events.length} 条可见记录</span>
+          <span className="pill outline">{material.events.length} 条记录</span>
         </div>
         <div className="blind-frozen-events">
           {material.events.map(event => (
@@ -115,26 +127,26 @@ function MultiRaterForm({ task, reviewer, material, existing, onChanged, onSaved
 
       <section className="panel">
         <div className="workspace-section-heading">
-          <h2>独立初标录入（多人盲标）</h2>
-          {existing && <span className="pill status-completed" role="status">本人已提交 · {reviewer}</span>}
+          <h2>独立初标</h2>
+          {existing && <span className="pill status-completed" role="status">已提交 · {reviewer}</span>}
         </div>
         {!reviewer ? (
-          <p className="muted">请先在左侧填写您的标注人编号（如 <code>rater_1</code>、<code>rater_2</code>），不同标注人可独立提交同一截点且彼此完全不可见。</p>
+          <p className="muted">请在左侧输入标注人编号（如 <code>rater_1</code>）。</p>
         ) : (
           <form
             className="research-form"
             onKeyDown={e => {
-              if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && decision && roles.length && !busy && !stale) {
+              if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && decision && roles.length && !busy && !stale && !conflictBlocked) {
                 e.preventDefault();
                 save.mutate(decision);
               }
             }}
             onSubmit={e => {
               e.preventDefault();
-              if (decision && roles.length && !busy && !stale) save.mutate(decision);
+              if (decision && roles.length && !busy && !stale && !conflictBlocked) save.mutate(decision);
             }}
           >
-            {stale && <p className="notice" role="alert">已保存初标与当前材料指纹不同，请核查病例版本。</p>}
+            {stale && <p className="notice" role="alert">材料指纹已变更，请核查版本。</p>}
             <label>预期流程结论
               <select value={decision} required onChange={e => setDecision(e.target.value as Decision)}>
                 <option value="" disabled>请选择结论</option>
@@ -153,26 +165,35 @@ function MultiRaterForm({ task, reviewer, material, existing, onChanged, onSaved
                 ))}
               </div>
             </fieldset>
+            <ConflictAssessmentControl
+              mode={conflictMode}
+              text={conflictText}
+              disabled={busy || stale}
+              availableEvidenceIds={allEvidenceIds}
+              required={conflictRequired}
+              onModeChange={setConflictMode}
+              onTextChange={setConflictText}
+            />
             <label>缺失字段（每行一项）
               <textarea rows={2} value={missing} onChange={e => setMissing(e.target.value)} />
             </label>
             <label>判断依据
               <textarea rows={3} maxLength={2000} value={rationale} onChange={e => setRationale(e.target.value)}
-                placeholder="独立说明支持结论的关键事实、资料缺口或同日冲突。" />
+                placeholder="事实、缺口或同日冲突依据" />
             </label>
-            <p className="muted">已勾选 {evidence.length} 项可见证据 · 支持快捷键 <kbd>⌘/Ctrl + Enter</kbd> 提交。</p>
+            <p className="muted">已引 {evidence.length} 项证据 · <kbd>⌘/Ctrl + Enter</kbd> 提交</p>
             <label className="fact-toggle-chip">
               <input type="checkbox" checked={autoAdvance} onChange={e => setAutoAdvance(e.target.checked)} />
-              <span>保存后自动跳至下一本人待标截点</span>
+              <span>保存后跳至下一待标</span>
             </label>
             <InlineError error={save.error || remove.error} />
             <div className="button-group">
-              <button className="button primary" type="submit" disabled={!decision || !roles.length || busy || stale}>
-                <Icon name="check" size={15} />{save.isPending ? '正在保存…' : '保存独立初标'}
+              <button className="button primary" type="submit" disabled={!decision || !roles.length || busy || stale || conflictBlocked}>
+                <Icon name="check" size={15} />{save.isPending ? '保存中…' : '保存初标'}
               </button>
               {existing && (
                 <button className="button secondary" type="button" disabled={busy} onClick={() => remove.mutate()}>
-                  撤回我的初标
+                  撤回
                 </button>
               )}
             </div>
@@ -226,28 +247,62 @@ function DisputeAdjudicationCard({
   onSaved: () => void;
 }) {
   const existing = dispute.adjudication;
+  const material = useQuery({
+    queryKey: researchKeys.blindMaterial(dispute.scenario_id),
+    queryFn: () => researchApi.blindMaterial({
+      case_id: dispute.case_id,
+      case_version: dispute.case_version,
+      trigger_event_id: dispute.trigger_event_id,
+    }),
+  });
   const [decision, setDecision] = useState<Decision>(
     existing?.expected_decision ?? dispute.submissions[0]?.expected_decision ?? 'NEED_MORE_INFORMATION',
   );
   const [roles, setRoles] = useState<Role[]>(
     existing?.required_agents ?? dispute.submissions[0]?.required_agents ?? ['oncology'],
   );
+  const [evidence, setEvidence] = useState<string[]>(
+    existing?.evidence_ids ?? [...new Set(dispute.submissions.flatMap(s => s.evidence_ids))],
+  );
   const [missing, setMissing] = useState(
     (existing?.missing_fields ?? dispute.submissions[0]?.missing_fields ?? []).join('\n'),
   );
+  const anyConflictSubmitted = existing?.expected_conflicts !== undefined
+    || dispute.submissions.some(s => s.expected_conflicts !== undefined);
+  const initConflict = existing
+    ? initialConflictState(existing.expected_conflicts)
+    : dispute.disagreement_types.includes('expected_conflicts')
+      ? { mode: 'unassessed' as const, text: '' }
+      : initialConflictState(dispute.submissions[0]?.expected_conflicts);
+  const [conflictMode, setConflictMode] = useState<ConflictMode>(initConflict.mode);
+  const [conflictText, setConflictText] = useState(initConflict.text);
   const [rationale, setRationale] = useState(existing?.adjudication_rationale ?? '');
+
+  const visibleEvidenceIds = material.data
+    ? material.data.events.flatMap(ev => Object.keys(ev.facts).map(k => `${ev.event_id}:${k}`))
+    : [...new Set([...evidence, ...dispute.submissions.flatMap(s => s.evidence_ids)])];
+  const conflictPayload = serializeConflictState(conflictMode, conflictText);
+  const conflictRequired = dispute.disagreement_types.includes('expected_conflicts') || anyConflictSubmitted;
+  const conflictBlocked = (conflictRequired && conflictMode === 'unassessed')
+    || (conflictMode === 'present' && (!conflictPayload || conflictPayload.length === 0));
+  const cleanId = adjudicatorId.trim();
+  const roleConflict = Boolean(cleanId) && dispute.annotators.includes(cleanId);
+  const rationaleMissing = !rationale.trim();
+  const canSubmit = Boolean(cleanId) && !roleConflict && !rationaleMissing && roles.length > 0 && !conflictBlocked;
 
   const save = useMutation({
     mutationFn: () => researchApi.saveAdjudication(dispute.scenario_id, {
       case_id: dispute.case_id,
       case_version: dispute.case_version,
       trigger_event_id: dispute.trigger_event_id,
-      adjudicator_id: adjudicatorId,
+      adjudicator_id: cleanId,
+      ...(dispute.submissions_sha256 ? { submissions_sha256: dispute.submissions_sha256 } : {}),
       required_agents: roles,
       expected_decision: decision,
       input_sha256: dispute.submissions[0]?.input_sha256 ?? null,
-      evidence_ids: [...new Set(dispute.submissions.flatMap(s => s.evidence_ids))],
+      evidence_ids: evidence,
       missing_fields: [...new Set(missing.split(/\r?\n/).map(v => v.trim()).filter(Boolean))],
+      ...(conflictPayload !== undefined ? { expected_conflicts: conflictPayload } : {}),
       adjudication_rationale: rationale.trim(),
     }),
     onSuccess: () => onSaved(),
@@ -259,11 +314,11 @@ function DisputeAdjudicationCard({
         <div>
           <h3>{dispute.scenario_id}</h3>
           <p className="muted">
-            参与标注人：{dispute.annotators.join('、')} · 分歧维度：{dispute.disagreement_types.map(t => disagreementLabels[t] ?? t).join(' / ')}
+            {dispute.annotators.join(' vs ')} · {dispute.disagreement_types.map(t => disagreementLabels[t] ?? t).join(' / ')}
           </p>
         </div>
         <span className={`pill ${dispute.adjudicated ? 'status-completed' : 'status-warning'}`}>
-          {dispute.adjudicated ? '已仲裁定稿' : '待仲裁'}
+          {dispute.adjudicated ? '已仲裁' : '待仲裁'}
         </span>
       </div>
 
@@ -271,11 +326,15 @@ function DisputeAdjudicationCard({
         {dispute.submissions.map(sub => (
           <div key={sub.annotator_id} className="contrast-card">
             <div className="contrast-head">
-              <strong>标注人：{sub.annotator_id}</strong>
+              <strong>{sub.annotator_id}</strong>
               <DecisionBadge decision={sub.expected_decision} />
             </div>
-            <p className="muted">必要专科：{sub.required_agents.map(r => roleNames[r]).join('、')}</p>
-            {sub.missing_fields.length > 0 && <p className="muted">缺失字段：{sub.missing_fields.join('、')}</p>}
+            <p className="muted">专科：{sub.required_agents.map(r => roleNames[r]).join('、')}</p>
+            {sub.evidence_ids.length > 0 && <p className="muted">证据：{sub.evidence_ids.join('、')}</p>}
+            {sub.expected_conflicts !== undefined && (
+              <p className="muted">冲突：{sub.expected_conflicts.length ? sub.expected_conflicts.join('、') : '确认无冲突'}</p>
+            )}
+            {sub.missing_fields.length > 0 && <p className="muted">缺项：{sub.missing_fields.join('、')}</p>}
             {sub.rationale && <p>{sub.rationale}</p>}
           </div>
         ))}
@@ -283,7 +342,7 @@ function DisputeAdjudicationCard({
 
       <form className="research-form" onSubmit={e => {
         e.preventDefault();
-        if (adjudicatorId.trim() && roles.length) save.mutate();
+        if (canSubmit && !save.isPending) save.mutate();
       }}>
         <label>仲裁最终流程结论
           <select value={decision} onChange={e => setDecision(e.target.value as Decision)}>
@@ -302,16 +361,44 @@ function DisputeAdjudicationCard({
             ))}
           </div>
         </fieldset>
+        {visibleEvidenceIds.length > 0 && (
+          <fieldset className="blind-roles"><legend>仲裁采纳证据（已选 {evidence.length} 项）</legend>
+            <div className="fact-toggle-grid">
+              {visibleEvidenceIds.map(eid => {
+                const key = eid.split(':').slice(1).join(':');
+                return (
+                  <label key={eid} className={`fact-toggle-chip ${evidence.includes(eid) ? 'is-active' : ''}`}>
+                    <input type="checkbox" checked={evidence.includes(eid)} onChange={() => setEvidence(prev => toggle(prev, eid))} />
+                    <span>{eid.split(':')[0]} · {factKeyLabel(key)}</span>
+                  </label>
+                );
+              })}
+            </div>
+          </fieldset>
+        )}
+        <ConflictAssessmentControl
+          mode={conflictMode}
+          text={conflictText}
+          disabled={save.isPending}
+          availableEvidenceIds={visibleEvidenceIds}
+          required={conflictRequired}
+          onModeChange={setConflictMode}
+          onTextChange={setConflictText}
+        />
         <label>仲裁确认缺失字段（每行一项）
           <textarea rows={2} value={missing} onChange={e => setMissing(e.target.value)} />
         </label>
-        <label>仲裁理由
+        <label>仲裁理由（必填）
           <textarea rows={2} value={rationale} onChange={e => setRationale(e.target.value)}
-            placeholder="说明为何采纳该结论与专科集合，作为论文争议复核记录。" />
+            placeholder="简述采纳依据" />
         </label>
+        <div className="badge-row">
+          {roleConflict && <span className="pill status-failed">禁与初标人同号</span>}
+          {rationaleMissing && <span className="pill status-warning">需填写仲裁理由</span>}
+        </div>
         <InlineError error={save.error} />
-        <button type="submit" className="button primary" disabled={!adjudicatorId.trim() || !roles.length || save.isPending}>
-          <Icon name="check" size={15} />{save.isPending ? '正在保存仲裁…' : '提交仲裁共识金标准'}
+        <button type="submit" className="button primary" disabled={!canSubmit || save.isPending}>
+          <Icon name="check" size={15} />{save.isPending ? '保存中…' : '提交仲裁共识'}
         </button>
       </form>
     </article>
@@ -416,10 +503,13 @@ export function MultiRaterPanel({ requestedScenario = '', onChanged }: { request
           </div>
           {!assignment && !readingFile && !fileError && <div className="button-group">
             <a className="button secondary" href="/api/v2/review-panel/export/annotations.jsonl">
-              <Icon name="download" size={14} />导出 annotations.jsonl
+              <Icon name="download" size={14} />annotations.jsonl
             </a>
             <a className="button secondary" href="/api/v2/review-panel/export/adjudication.jsonl">
-              <Icon name="download" size={14} />导出 adjudication.jsonl
+              <Icon name="download" size={14} />adjudication.jsonl
+            </a>
+            <a className="button secondary" href="/api/v2/review-panel/export/consensus.jsonl">
+              <Icon name="download" size={14} />consensus.jsonl
             </a>
           </div>}
         </div>
@@ -487,8 +577,8 @@ export function MultiRaterPanel({ requestedScenario = '', onChanged }: { request
                   onClick={() => setSelected(task.scenario_id)}
                 >
                   <strong>任务 {first + index}</strong>
-                  <span className={`pill ${task.adjudicated ? 'status-completed' : task.own_submitted ? 'soft' : 'outline'}`}>
-                    {task.adjudicated ? '已仲裁' : `${task.submission_count} 人标`}
+                  <span className={`pill ${task.resolved ? 'status-completed' : task.disputed ? 'status-warning' : task.own_submitted ? 'soft' : 'outline'}`}>
+                    {task.adjudicated ? '已仲裁' : task.resolved ? '已一致' : task.disputed ? '有分歧' : `${task.submission_count} 人标`}
                   </span>
                 </button>
               ))}
@@ -608,10 +698,10 @@ export function MultiRaterPanel({ requestedScenario = '', onChanged }: { request
                   </tbody>
                 </table>
               </div>
-              <p className="notice neutral notice-spaced">
-                <Icon name="info" size={16} />
-                <span>{agreementQuery.data.summary_note}</span>
-              </p>
+              <details className="workspace-advanced">
+                <summary>一致性口径说明</summary>
+                <p className="muted">{agreementQuery.data.summary_note}</p>
+              </details>
             </section>
           </div>
         )
@@ -626,11 +716,11 @@ export function MultiRaterPanel({ requestedScenario = '', onChanged }: { request
               <label className="adjudicator-bar">
                 <strong>仲裁人编号</strong>
                 <input value={adjudicatorId} maxLength={80} onChange={e => setAdjudicatorId(e.target.value)} />
-                <span className="muted">仲裁定稿后的共识金标准将自动作为 8 组配对评测的最高优先级参考。</span>
+                <span className="muted">仲裁共识优先级高于单人标注</span>
               </label>
             </section>
             {agreementQuery.data.disputed_scenarios.length === 0 ? (
-              <p className="panel workspace-empty">当前没有存在初标分歧的争议截点。请在「独立盲标录入」中由至少两位标注人独立标注后查看。</p>
+              <p className="panel workspace-empty">暂无分歧截点。</p>
             ) : (
               agreementQuery.data.disputed_scenarios.map(dispute => (
                 <DisputeAdjudicationCard

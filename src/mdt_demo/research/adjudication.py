@@ -397,10 +397,16 @@ class MultiRaterStore:
     def scenario_rater_status(self, scenario_id: str, annotator_id: str | None = None) -> dict:
         with self._lock:
             raters = self._state["submissions"].get(scenario_id, {})
+            items = [raters[r] for r in sorted(raters)]
+            same = len(items) >= 2 and _same_material(items)
+            disputes = _panel_disputes(items) if same else []
+            adjudicated = scenario_id in self._state["adjudications"]
             return {
                 "submission_count": len(raters),
                 "own_submitted": bool(annotator_id and annotator_id in raters),
-                "adjudicated": scenario_id in self._state["adjudications"],
+                "adjudicated": adjudicated,
+                "disputed": bool(disputes),
+                "resolved": adjudicated or (same and not disputes),
             }
 
     def upsert_submission(self, scenario_id: str, payload: MultiRaterSubmissionInput) -> dict:
@@ -553,3 +559,8 @@ class MultiRaterStore:
         """Export consensus adjudications as standard Plan §6.4 adjudication.jsonl."""
         rows = self.list_adjudications()
         return "".join(json.dumps(row, ensure_ascii=False, sort_keys=True) + "\n" for row in rows)
+
+    def export_consensus_jsonl(self) -> str:
+        """Export resolved multi-rater consensus (unanimous + adjudicated, excluding single-rater fallback)."""
+        resolved = self.resolve_gold_references(None)
+        return "".join(json.dumps(resolved[sid], ensure_ascii=False, sort_keys=True) + "\n" for sid in sorted(resolved))

@@ -20,35 +20,38 @@ function RegistryPage({ items, runs }: { items: CaseIndexItem[]; runs: Run[] }) 
     queryFn: () => researchApi.case(item.case_id, item.version),
     staleTime: Infinity,
   })) });
-  const failed = details.find(query => query.isError);
-  if (failed) return <InlineError error={failed.error} />;
-  if (details.some(query => !query.data)) return <Loading />;
-  return <RegistryRows items={details.flatMap(query => query.data ? [query.data] : [])} runs={runs} />;
+  const detailMap = new Map<string, ResearchCase>();
+  details.forEach(query => {
+    if (query.data) detailMap.set(query.data.case_id, query.data);
+  });
+  return <RegistryRows items={items} details={detailMap} runs={runs} />;
 }
 
-function RegistryRows({ items, runs }: { items: ResearchCase[]; runs: Run[] }) {
+function RegistryRows({ items, details, runs }: { items: CaseIndexItem[]; details: Map<string, ResearchCase>; runs: Run[] }) {
   const { search } = useLocation();
   return <div className="workspace-table-scroll"><table className="workspace-table case-register">
     <caption className="sr-only">病例目录</caption>
-    <thead><tr><th scope="col">病例编号 / 临床摘要</th><th scope="col">来源与版本</th><th scope="col">病程记录</th><th scope="col">工作流进度</th><th scope="col">操作</th></tr></thead>
+    <thead><tr><th scope="col">病例 / 摘要</th><th scope="col">来源</th><th scope="col">事件</th><th scope="col">进度</th><th scope="col">操作</th></tr></thead>
     <tbody>{items.map(item => {
-      const last = item.timeline.at(-1);
+      const detail = details.get(item.case_id);
+      const last = detail?.timeline.at(-1);
       const caseRuns = runs.filter(r => r.case_id === item.case_id);
       const activeRun = caseRuns.find(r => !terminal(r.status));
       const latestRun = caseRuns[0];
+      const title = detail ? clinicalCaseTitle(detail) : item.title;
       return <tr key={item.case_id}>
         <td>
           <Link className="case-id-title" to={casePath(item.case_id)} state={{ librarySearch: search }}>{item.case_id}</Link>
-          <span className="case-clinical-name">{clinicalCaseTitle(item)}</span>
-          <small>{sexName(item.patient.sex)} · {item.patient.age} 岁 · {item.disease}</small>
+          <span className="case-clinical-name">{title}</span>
+          <small>{detail ? `${sexName(detail.patient.sex)} · ${detail.patient.age} 岁 · ` : ''}{item.disease}</small>
         </td>
         <td>
           <span className={`workspace-type kind-${item.case_kind}`}>{kindLabels[item.case_kind]}</span>
           <small className="workspace-version">v{item.version}</small>
         </td>
         <td>
-          <span className="workspace-number">{item.timeline.length} 条</span>
-          <small>{last ? `最新 ${last.occurred_at} (${last.event_id})` : '—'}</small>
+          <span className="workspace-number">{item.event_count}</span>
+          <small>{last ? `${last.occurred_at} (${last.event_id})` : item.last_date || '—'}</small>
         </td>
         <td>
           {activeRun ? (
@@ -56,7 +59,7 @@ function RegistryRows({ items, runs }: { items: ResearchCase[]; runs: Run[] }) {
               <Status status={activeRun.status} />
               <small>
                 <Link className="text-link" to={runPath(activeRun.run_id)}>
-                  {stageNames[activeRun.stage] ?? activeRun.stage} · 截点 {activeRun.trigger_event_id}
+                  {stageNames[activeRun.stage] ?? activeRun.stage} · {activeRun.trigger_event_id}
                 </Link>
               </small>
             </div>
@@ -65,14 +68,14 @@ function RegistryRows({ items, runs }: { items: ResearchCase[]; runs: Run[] }) {
               {latestRun.safety ? <DecisionBadge decision={latestRun.safety.decision} /> : <Status status={latestRun.status} />}
               <small>
                 <Link className="text-link" to={latestRun.report_ready ? `${runPath(latestRun.run_id)}/report` : runPath(latestRun.run_id)}>
-                  截点 {latestRun.trigger_event_id} · 共 {caseRuns.length} 次运行
+                  {latestRun.trigger_event_id} · {caseRuns.length} 次
                 </Link>
               </small>
             </div>
           ) : (
             <div className="case-progress-cell">
-              <span className="pill outline">未运行</span>
-              <small>{caseBaselineHint(item)}</small>
+              <span className="pill outline">待运行</span>
+              {detail && <small>{caseBaselineHint(detail)}</small>}
             </div>
           )}
         </td>
@@ -114,6 +117,7 @@ function RecentRuns() {
 export function ResearchHome() {
   const cases = useQuery({ queryKey: researchKeys.cases, queryFn: researchApi.cases });
   const runs = useQuery({ queryKey: researchKeys.runs, queryFn: researchApi.runs, refetchInterval: 5000 });
+  const agreement = useQuery({ queryKey: researchKeys.reviewPanelAgreement, queryFn: researchApi.reviewPanelAgreement });
   const { params, update } = useWorkspaceParams();
   const keyword = params.get('q') ?? '';
   const queryText = keyword.trim().toLowerCase();
@@ -129,27 +133,75 @@ export function ResearchHome() {
   function reset() { update({ q: '', kind: '', page: '' }); }
   const activeRuns = runs.data?.filter(r => !terminal(r.status)).length ?? 0;
   const totalRuns = runs.data?.length ?? 0;
+  const firstCaseHref = cases.data[0] ? casePath(cases.data[0].case_id) : '/research/datasets';
+  const totalCutoffs = cases.data.reduce((sum, item) => sum + item.event_count, 0);
+  const ag = agreement.data;
+
+  const pipelineSteps = [
+    {
+      step: '01 队列',
+      title: `${cases.data.length} 例 / ${totalCutoffs} 截点`,
+      status: '已载入',
+      href: '/research/datasets',
+      cta: '导入',
+    },
+    {
+      step: '02 截点',
+      title: activeRuns > 0 ? `${activeRuns} 运行中` : `${totalRuns} 次运行`,
+      status: activeRuns > 0 ? '执行中' : '就绪',
+      href: firstCaseHref,
+      cta: '审阅',
+    },
+    {
+      step: '03 盲标',
+      title: ag ? `${ag.multi_rated_scenarios} 双标 · ${ag.unadjudicated_disputes} 待仲裁` : '多人独立盲标',
+      status: ag && ag.unadjudicated_disputes > 0 ? '待仲裁' : 'G03',
+      href: '/research/experiments?view=annotate',
+      cta: '盲标',
+    },
+    {
+      step: '04 消融',
+      title: 'B0–B3 · A1–A4',
+      status: '配对',
+      href: '/research/experiments',
+      cta: '评测',
+    },
+  ];
 
   return <div className="page-enter research-page workspace-page">
     <header className="workspace-heading">
       <div>
         <h1>病例工作台</h1>
-        <p>共 {cases.data.length} 份病例 · {activeRuns > 0 ? `${activeRuns} 项运行中` : `累计 ${totalRuns} 次运行`} · <Link className="text-link" to="/roadmap">使用说明</Link></p>
+        <p>{cases.data.length} 例 · {activeRuns > 0 ? `${activeRuns} 运行中` : `${totalRuns} 次运行`} · <Link className="text-link" to="/roadmap">架构导览</Link></p>
       </div>
       <div className="button-group">
         <Link className="button secondary" to="/research/experiments"><Icon name="route" size={16} />实验与盲标</Link>
         <Link className="button primary" to="/research/datasets"><Icon name="download" size={16} />导入病例</Link>
       </div>
     </header>
-    <div className="workspace-library-layout"><section className="panel workspace-registry" aria-labelledby="registry-title">
-      <div className="workspace-section-heading"><h2 id="registry-title">纵向病例名录</h2><button type="button" className="workspace-tool" disabled={cases.isFetching} onClick={() => void cases.refetch()}><Icon name="refresh" size={14} />{cases.isFetching ? '刷新中…' : '刷新'}</button></div>
-      <div className="workspace-toolbar">
-        <label className="workspace-search"><span className="sr-only">查找病例</span><input type="search" value={keyword} onChange={event => update({ q: event.target.value, page: '' })} placeholder="搜索病例编号、临床名称、病种或数据来源…" /></label>
-        <select aria-label="病例来源类型" value={kind} onChange={event => update({ kind: event.target.value, page: '' })}><option value="">全部来源类型</option>{Object.entries(kindLabels).map(([value, name]) => <option key={value} value={value}>{name}</option>)}</select>
-        <select aria-label="病例排序" value={sort} onChange={event => update({ sort: event.target.value, page: '' })}><option value="">按病例编号排序</option><option value="latest">按最新事件日期</option><option value="events">按病程事件数量</option></select>
+    <section className="panel research-pipeline-panel" aria-label="四步科研闭环">
+      <div className="research-pipeline-strip">
+        {pipelineSteps.map(item => (
+          <Link key={item.step} to={item.href} className="pipeline-step-card">
+            <div className="pipeline-step-top">
+              <span className="dag-step-num">{item.step}</span>
+              <span className="pill outline">{item.status}</span>
+            </div>
+            <strong className="workspace-number">{item.title}</strong>
+            <span className="pipeline-step-cta">{item.cta} <Icon name="arrow" size={12} /></span>
+          </Link>
+        ))}
       </div>
-      {matches.length ? <RegistryPage items={page.rows} runs={runs.data ?? []} /> : <div className="workspace-empty"><p>{filtered ? '没有符合筛选条件的病例' : '病例库为空'}</p>{filtered ? <button className="text-link" onClick={reset}>重置筛选条件</button> : <Link className="text-link" to="/research/datasets">前往导入病例</Link>}</div>}
-      <footer className="workspace-list-footer"><span aria-live="polite">{matches.length ? `显示第 ${page.first}–${page.last} 份 / 共 ${matches.length} 份病例` : '0 份病例'}</span>{filtered && matches.length > 0 && <button className="text-link" onClick={reset}>重置筛选</button>}<PageLinks {...page} onPage={next => update({ page: String(next) })} /></footer>
+    </section>
+    <div className="workspace-library-layout"><section className="panel workspace-registry" aria-labelledby="registry-title">
+      <div className="workspace-section-heading"><h2 id="registry-title">病例名录</h2><button type="button" className="workspace-tool" disabled={cases.isFetching} onClick={() => void cases.refetch()}><Icon name="refresh" size={14} />{cases.isFetching ? '刷新中…' : '刷新'}</button></div>
+      <div className="workspace-toolbar">
+        <label className="workspace-search"><span className="sr-only">查找病例</span><input type="search" value={keyword} onChange={event => update({ q: event.target.value, page: '' })} placeholder="搜索编号、名称或来源…" /></label>
+        <select aria-label="病例来源类型" value={kind} onChange={event => update({ kind: event.target.value, page: '' })}><option value="">全部来源</option>{Object.entries(kindLabels).map(([value, name]) => <option key={value} value={value}>{name}</option>)}</select>
+        <select aria-label="病例排序" value={sort} onChange={event => update({ sort: event.target.value, page: '' })}><option value="">编号排序</option><option value="latest">最新日期</option><option value="events">事件数量</option></select>
+      </div>
+      {matches.length ? <RegistryPage items={page.rows} runs={runs.data ?? []} /> : <div className="workspace-empty"><p>{filtered ? '无匹配病例' : '病例库为空'}</p>{filtered ? <button className="text-link" onClick={reset}>重置筛选</button> : <Link className="text-link" to="/research/datasets">导入病例</Link>}</div>}
+      <footer className="workspace-list-footer"><span aria-live="polite">{matches.length ? `${page.first}–${page.last} / ${matches.length}` : '0 例'}</span>{filtered && matches.length > 0 && <button className="text-link" onClick={reset}>重置</button>}<PageLinks {...page} onPage={next => update({ page: String(next) })} /></footer>
     </section><RecentRuns /></div>
   </div>;
 }

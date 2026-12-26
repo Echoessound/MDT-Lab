@@ -101,20 +101,20 @@ function RunWorkspace({ id }: { id: string }) {
               className="button secondary"
               disabled={contrastRun.isPending}
               onClick={() => contrastRun.mutate()}
-              title="在同一冻结快照下切换路由模式发起配对对照运行"
+              title="切换路由模式对比运行"
             >
               <Icon name="route" size={15} />
-              {contrastRun.isPending ? '正在创建对照…' : `切换${run.routing_mode === 'event' ? '固定全员' : '事件路由'}对照`}
+              {contrastRun.isPending ? '创建中…' : `${run.routing_mode === 'event' ? '固定全员' : '事件路由'}对照`}
             </button>
             <button
               type="button"
               className="button secondary"
               disabled={rerun.isPending}
               onClick={() => rerun.mutate()}
-              title="沿用相同病例版本及运行选项重新执行"
+              title="同配置重跑"
             >
               <Icon name="refresh" size={15} />
-              {rerun.isPending ? '正在创建…' : '同配置重跑'}
+              {rerun.isPending ? '创建中…' : '重跑'}
             </button>
           </>
         ) : (
@@ -137,12 +137,12 @@ function RunWorkspace({ id }: { id: string }) {
     </header>
     <InlineError error={stop.error || rerun.error || contrastRun.error} />
     {run.error && <p className="notice danger"><Icon name="alert" size={16} /><span>运行异常终止 · {errorCodeLabel(run.error)}</span></p>}
-    {run.status === 'cancelled' && <p className="notice neutral" role="status"><Icon name="stop" size={16} /><span>本次运行已响应人工停止指令，已提交的审计轨迹完整保留，未生成不完整报告。</span></p>}
+    {run.status === 'cancelled' && <p className="notice neutral" role="status"><Icon name="stop" size={16} /><span>运行已停止，审计轨迹已保留。</span></p>}
     <dl className="workspace-factbar">
-      <div><dt>当前执行阶段</dt><dd>{stageNames[run.stage] ?? run.stage}</dd></div>
-      <div><dt>锁定触发截点</dt><dd>{trigger ? `${trigger.title}（${run.trigger_event_id}）` : run.trigger_event_id}</dd></div>
-      <div><dt>本次调度专科</dt><dd>{run.routing ? run.routing.selected_agents.map(role => roleNames[role]).join('、') : '等待动态调度'}</dd></div>
-      <div><dt>已归档审计事件</dt><dd>{run.last_seq} 条</dd></div>
+      <div><dt>阶段</dt><dd>{stageNames[run.stage] ?? run.stage}</dd></div>
+      <div><dt>截点</dt><dd>{trigger ? `${trigger.title}（${run.trigger_event_id}）` : run.trigger_event_id}</dd></div>
+      <div><dt>专科</dt><dd>{run.routing ? run.routing.selected_agents.map(role => roleNames[role]).join('、') : '待调度'}</dd></div>
+      <div><dt>审计</dt><dd>{run.last_seq} 条</dd></div>
     </dl>
     <RunProgressStrip run={run} />
     <WorkspaceViews
@@ -339,11 +339,11 @@ export function ResearchReportPage() {
           <section className="panel">
             <div className="workspace-section-heading">
               <div>
-                <h2>时间边界防泄漏独立审计</h2>
-                <p className="muted">绕过运行引擎直接从原病例版本重建截点白名单，逐项核查时间线、无日期记录、证据注册表与意见引用。</p>
+                <h2>时间边界防泄漏审计</h2>
+                <p className="muted">纳入 {temporalAuditQuery.data.allowed_event_count} / {temporalAuditQuery.data.original_event_count} · 屏蔽 {temporalAuditQuery.data.excluded_future_event_count}</p>
               </div>
               <span className={`pill ${temporalAuditQuery.data.passed ? 'status-completed' : 'status-failed'}`}>
-                {temporalAuditQuery.data.passed ? '独立核验通过 · 0 泄漏' : `发现 ${temporalAuditQuery.data.leaked_count} 项越界`}
+                {temporalAuditQuery.data.passed ? '0 泄漏' : `${temporalAuditQuery.data.leaked_count} 项越界`}
               </span>
             </div>
             <div className="workspace-table-scroll">

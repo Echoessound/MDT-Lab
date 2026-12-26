@@ -7,6 +7,7 @@ import { CaseSources, caseKindName } from './data-components';
 import { InlineError, RoutingPanel, eventNames, roleNames, scenarioNames, sexName } from './components';
 import { selectedModelsReady } from './model-settings';
 import { researchKeys } from './query-keys';
+import { inputThroughTrigger } from './run-input';
 import { factsSchema, type EventType, type ResearchCase, type RunRequest } from './schemas';
 import { TabPanelTransition, WorkspaceViews, currentView, useWorkspaceParams } from './workspace-controls';
 import { WorkspaceEvents } from './workspace-events';
@@ -15,6 +16,26 @@ import { clinicalCaseTitle, factKeyLabel } from './zh-dict';
 
 export function toggleCutoffTrigger(pinnedTriggerId: string | null | undefined, clickedEventId: string): string {
   return pinnedTriggerId === clickedEventId ? '' : clickedEventId;
+}
+
+const ACRIN_SOURCE = 'tcia_acrin_6668';
+const ACRIN_VERSION_RE = /^ACRIN 6668 v2 \/ clinical file set [12]$/;
+
+export function checkCutoffRegistration(
+  item: ResearchCase,
+  triggerEventId: string,
+): { runnable: boolean; registrationEventId: string | null } {
+  const isAcrin = item.provenance.some(
+    p => p.source_name.toLowerCase() === ACRIN_SOURCE || ACRIN_VERSION_RE.test(p.dataset_version),
+  );
+  if (!isAcrin) return { runnable: true, registrationEventId: null };
+  const reg = item.timeline.find(
+    e => e.source === ACRIN_SOURCE && (e.event_id.startsWith('A0_') || e.source_fields?.offset_days === 'A0e17d'),
+  );
+  if (!reg) return { runnable: false, registrationEventId: null };
+  const frozen = inputThroughTrigger(item, triggerEventId);
+  const visible = Boolean(frozen?.timeline.some(e => e.event_id === reg.event_id));
+  return { runnable: visible, registrationEventId: reg.event_id };
 }
 
 const templates: Record<string, { type: EventType; title: string; facts: Record<string, boolean | string> }> = {
@@ -235,8 +256,12 @@ function CaseWorkspace({ id }: { id: string }) {
 
   const modelsReady = selectedModelsReady(routing.data?.selected_agents, models.data);
   const current = item.version === latest.data?.version;
+  const regCheck = checkCutoffRegistration(item, effectiveTrigger.event_id);
+  const regIdx = regCheck.registrationEventId
+    ? item.timeline.findIndex(e => e.event_id === regCheck.registrationEventId)
+    : -1;
   const scenarioBlocked = scenario === 'persistent_disagreement' && !!routing.data && routing.data.selected_agents.length < 2;
-  const canStart = !start.isPending && !!routing.data && !scenarioBlocked && (mode === 'mock' || modelsReady);
+  const canStart = !start.isPending && !!routing.data && !scenarioBlocked && regCheck.runnable && (mode === 'mock' || modelsReady);
   const librarySearch = typeof location.state?.librarySearch === 'string' && location.state.librarySearch.startsWith('?') ? location.state.librarySearch : '';
 
   function onSaved(saved: ResearchCase) {
@@ -311,42 +336,41 @@ function CaseWorkspace({ id }: { id: string }) {
           <section className="panel timeline-scrubber-panel" aria-label="病程截点滑轨">
             <div className="scrubber-header">
               <span>
-                <strong>病程截点滑轨</strong>
+                <strong>截点滑轨</strong>
                 {' · '}
                 {pinnedTrigger
-                  ? `已锁定 ${pinnedTrigger.event_id}（纳入 ${pinnedIdx + 1} / ${item.timeline.length} 条）`
-                  : `全病程模式（共 ${item.timeline.length} 条，点击节点锁定截点）`}
+                  ? `纳入 ${pinnedIdx + 1} / ${item.timeline.length}`
+                  : `全病程 ${item.timeline.length} 条`}
               </span>
-              {pinnedTrigger ? (
+              {pinnedTrigger && (
                 <button type="button" className="text-link" onClick={() => update({ trigger: '' })}>
-                  取消截点锁定
+                  取消锁定
                 </button>
-              ) : (
-                <small>再次点击已选节点可取消锁定</small>
               )}
             </div>
             <div className="timeline-scrubber-rail" role="group" aria-label="选择病程冻结截点">
               {item.timeline.map((ev, idx) => {
                 const isSelected = pinnedIdx === idx;
+                const isPreReg = regIdx >= 0 && idx < regIdx;
                 const state = pinnedIdx === -1
-                  ? ''
+                  ? (isPreReg ? 'is-prereg' : '')
                   : isSelected
-                    ? 'is-trigger'
+                    ? `is-trigger${isPreReg ? ' is-prereg' : ''}`
                     : idx < pinnedIdx
-                      ? 'is-included'
-                      : 'is-future';
+                      ? `is-included${isPreReg ? ' is-prereg' : ''}`
+                      : `is-future${isPreReg ? ' is-prereg' : ''}`;
                 return (
                   <button
                     key={ev.event_id}
                     type="button"
                     className={`scrubber-node ${state}`.trim()}
                     aria-pressed={isSelected}
-                    title={`${ev.occurred_at} · ${ev.title} (${eventNames[ev.event_type]})`}
+                    title={`${ev.occurred_at} · ${ev.title} (${eventNames[ev.event_type]})${isPreReg ? ' · 早于入组登记' : ''}`}
                     onClick={() => update({ trigger: toggleCutoffTrigger(pinnedTrigger?.event_id, ev.event_id) })}
                   >
                     <span className="scrubber-dot" />
                     <strong>{ev.event_id}</strong>
-                    <small>{eventNames[ev.event_type]}</small>
+                    <small>{isPreReg ? '早于入组' : eventNames[ev.event_type]}</small>
                     <time>{ev.occurred_at.slice(5)}</time>
                   </button>
                 );
@@ -456,10 +480,15 @@ function CaseWorkspace({ id }: { id: string }) {
             </details>
           )}
 
-          {scenarioBlocked && <p className="inline-error">「跨科保留分歧」场景至少需要 2 个参与专科，请切换策略或更换触发事件。</p>}
+          {!regCheck.runnable && (
+            <span className="pill status-failed">
+              早于入组 ({regCheck.registrationEventId ?? 'A0'}) · 禁跑
+            </span>
+          )}
+          {scenarioBlocked && <span className="pill status-warning">保留分歧需至少 2 专科</span>}
           <InlineError error={routing.error || models.error || start.error} />
           <p className="workspace-boundary">
-            系统将严格截取 v{item.version} 中截至 <code>{effectiveTrigger.event_id}</code> 的病程记录，屏蔽截点后未来事件。
+            截断至 v{item.version} / <code>{effectiveTrigger.event_id}</code>（纳入 {pinnedIdx >= 0 ? pinnedIdx + 1 : item.timeline.length}/{item.timeline.length}）
           </p>
           <button type="submit" className="button primary full" disabled={!canStart}>
             <Icon name="play" size={15} />

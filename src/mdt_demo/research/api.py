@@ -254,6 +254,13 @@ def export_panel_adjudications(request: Request):
                     headers={"Content-Disposition": 'attachment; filename="adjudication.jsonl"'})
 
 
+@router.get("/review-panel/export/consensus.jsonl")
+def export_panel_consensus(request: Request):
+    content = request.app.state.research.export_panel_consensus_jsonl()
+    return Response(content, media_type="application/x-ndjson",
+                    headers={"Content-Disposition": 'attachment; filename="consensus.jsonl"'})
+
+
 @router.post("/runs", status_code=202)
 def create_run(body: RunRequest, request: Request):
     return {"data": request.app.state.research.start(body)}

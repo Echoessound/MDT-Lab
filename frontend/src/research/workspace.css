@@ -274,6 +274,8 @@
 .scrubber-node.is-included { background: color-mix(in srgb, var(--soft) 50%, var(--panel)); border-color: color-mix(in srgb, var(--green) 35%, var(--line)); }
 .scrubber-node.is-trigger { background: var(--soft); border-color: var(--green); box-shadow: 0 0 0 2px color-mix(in srgb, var(--green) 22%, transparent); }
 .scrubber-node.is-future { opacity: 0.56; border-style: dashed; }
+.scrubber-node.is-prereg { border-color: color-mix(in srgb, var(--danger) 45%, var(--line)); background: color-mix(in srgb, var(--danger-bg) 55%, var(--bg)); }
+.scrubber-node.is-prereg small { color: var(--danger); }
 .scrubber-dot { inline-size: 0.5rem; aspect-ratio: 1; border-radius: 50%; background: var(--line); margin-bottom: 2px; }
 .scrubber-node.is-included .scrubber-dot { background: color-mix(in srgb, var(--green) 65%, transparent); }
 .scrubber-node.is-trigger .scrubber-dot { background: var(--green); box-shadow: 0 0 0 3px color-mix(in srgb, var(--green) 28%, transparent); }

@@ -53,8 +53,8 @@ function NavigationDrawer({ active, close }: { active: string; close: () => void
 
 function ConnectionState() {
   const query = useQuery({ queryKey: ['research-storage'], queryFn: researchApi.storage, refetchInterval: 30000, staleTime: 10000 });
-  const database = query.data?.backend === 'mongodb' ? '主存储 (MongoDB)' : query.data?.backend === 'sqlite' ? '本地库 (SQLite)' : '存储服务';
-  const label = query.isError ? '存储未连接' : query.data ? database + ' 已就绪' : '正在连接';
+  const database = query.data?.backend === 'mongodb' ? 'MongoDB' : query.data?.backend === 'sqlite' ? 'SQLite' : '存储';
+  const label = query.isError ? '离线' : query.data ? database : '连接中';
   return <div className="console-connection" data-status={query.isError ? 'offline' : query.data ? 'online' : 'waiting'}>
     <span aria-hidden="true" className="connection-led" /><span role="status">{label}</span>
     {query.isError && <button type="button" aria-label="重新检查连接" title="重新检查连接" onClick={() => void query.refetch()}><Icon name="refresh" size={13} /></button>}

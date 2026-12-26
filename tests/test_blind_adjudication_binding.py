@@ -148,3 +148,91 @@ def test_invalid_backfill_cannot_emit_consensus(tmp_path, batch, field, value, e
     with pytest.raises(ValueError, match=error):
         build_blind_adjudication_bundle(tasks, files, tmp_path / "final", adjudication_csv=path)
     assert not (tmp_path / "final").exists()
+
+
+def test_workbench_consensus_export_and_task_status_flags(tmp_path):
+    from fastapi.testclient import TestClient
+    from mdt_demo.api import create_app
+
+    case = seed_cases()[2]
+    mat_e002 = review_material(case, "E002")
+    mat_e003 = review_material(case, "E003")
+    mat_e004 = review_material(case, "E004")
+    sid_unanimous = f"{case.case_id}:v1:E002"
+    sid_single = f"{case.case_id}:v1:E003"
+    sid_disputed = f"{case.case_id}:v1:E004"
+
+    with TestClient(create_app(tmp_path, event_delay=0)) as client:
+        # Legacy single-rater record on E003 must never leak into consensus.jsonl
+        assert client.put(f"/api/v2/annotations/{sid_single}", json={
+            "case_id": case.case_id, "case_version": 1, "trigger_event_id": "E003",
+            "annotator_id": "single_legacy", "required_agents": ["oncology"],
+            "expected_decision": "NEED_MORE_INFORMATION", "input_sha256": mat_e003["input_sha256"],
+        }).status_code == 200
+        # 1-rater submission on E003 must also be excluded until 2nd rater submits
+        assert client.put(f"/api/v2/review-panel/submissions/{sid_single}", json={
+            "case_id": case.case_id, "case_version": 1, "trigger_event_id": "E003",
+            "annotator_id": "A", "required_agents": ["oncology"],
+            "expected_decision": "NEED_MORE_INFORMATION", "input_sha256": mat_e003["input_sha256"],
+        }).status_code == 200
+        # 2-rater unanimous on E002
+        for rater in ("A", "B"):
+            assert client.put(f"/api/v2/review-panel/submissions/{sid_unanimous}", json={
+                "case_id": case.case_id, "case_version": 1, "trigger_event_id": "E002",
+                "annotator_id": rater, "required_agents": ["oncology", "radiology"],
+                "expected_decision": "NEED_MORE_INFORMATION", "input_sha256": mat_e002["input_sha256"],
+                "expected_conflicts": [],
+            }).status_code == 200
+        # 2-rater disputed on E004
+        assert client.put(f"/api/v2/review-panel/submissions/{sid_disputed}", json={
+            "case_id": case.case_id, "case_version": 1, "trigger_event_id": "E004",
+            "annotator_id": "A", "required_agents": ["oncology", "radiology"],
+            "expected_decision": "DEFER_DECISION", "input_sha256": mat_e004["input_sha256"],
+            "expected_conflicts": ["E002:progression_confirmed|E003:progression_confirmed"],
+        }).status_code == 200
+        assert client.put(f"/api/v2/review-panel/submissions/{sid_disputed}", json={
+            "case_id": case.case_id, "case_version": 1, "trigger_event_id": "E004",
+            "annotator_id": "B", "required_agents": ["oncology", "radiology"],
+            "expected_decision": "NEED_MORE_INFORMATION", "input_sha256": mat_e004["input_sha256"],
+            "expected_conflicts": [],
+        }).status_code == 200
+
+        tasks_before = {t["scenario_id"]: t for t in client.get("/api/v2/review-panel/tasks", params={"annotator_id": "A"}).json()["data"]}
+        assert tasks_before[sid_unanimous]["resolved"] is True and tasks_before[sid_unanimous]["disputed"] is False
+        assert tasks_before[sid_single]["resolved"] is False and tasks_before[sid_single]["disputed"] is False
+        assert tasks_before[sid_disputed]["disputed"] is True and tasks_before[sid_disputed]["resolved"] is False
+
+        # Before adjudication, consensus.jsonl only contains the unanimous E002 cutoff
+        pre_rows = [json.loads(line) for line in client.get("/api/v2/review-panel/export/consensus.jsonl").text.splitlines() if line.strip()]
+        assert [row["scenario_id"] for row in pre_rows] == [sid_unanimous]
+        assert pre_rows[0]["reference_source"] == "unanimous_multi_rater"
+
+        # Adjudicate E004 with binding
+        agreement = client.get("/api/v2/review-panel/agreement").json()["data"]
+        dispute = next(d for d in agreement["disputed_scenarios"] if d["scenario_id"] == sid_disputed)
+        assert client.put(f"/api/v2/review-panel/adjudications/{sid_disputed}", json={
+            "case_id": case.case_id, "case_version": 1, "trigger_event_id": "E004",
+            "adjudicator_id": "chair", "submissions_sha256": dispute["submissions_sha256"],
+            "required_agents": ["oncology", "radiology"], "expected_decision": "DEFER_DECISION",
+            "input_sha256": mat_e004["input_sha256"],
+            "evidence_ids": ["E002:progression_confirmed", "E003:progression_confirmed"],
+            "expected_conflicts": ["E002:progression_confirmed|E003:progression_confirmed"],
+            "adjudication_rationale": "同日相反进展记录未声明替代。",
+        }).status_code == 200
+
+        tasks_after = {t["scenario_id"]: t for t in client.get("/api/v2/review-panel/tasks").json()["data"]}
+        assert tasks_after[sid_disputed]["adjudicated"] is True and tasks_after[sid_disputed]["resolved"] is True
+
+        post_rows = [json.loads(line) for line in client.get("/api/v2/review-panel/export/consensus.jsonl").text.splitlines() if line.strip()]
+        assert [row["scenario_id"] for row in post_rows] == [sid_unanimous, sid_disputed]
+        assert post_rows[1]["reference_source"] == "adjudicated_consensus"
+
+        # Revising an initial submission retires the adjudication and drops it from consensus.jsonl
+        assert client.put(f"/api/v2/review-panel/submissions/{sid_disputed}", json={
+            "case_id": case.case_id, "case_version": 1, "trigger_event_id": "E004",
+            "annotator_id": "B", "required_agents": ["oncology", "radiology"],
+            "expected_decision": "NEED_MORE_INFORMATION", "input_sha256": mat_e004["input_sha256"],
+            "expected_conflicts": [], "rationale": "补充说明。",
+        }).status_code == 200
+        retired_rows = [json.loads(line) for line in client.get("/api/v2/review-panel/export/consensus.jsonl").text.splitlines() if line.strip()]
+        assert [row["scenario_id"] for row in retired_rows] == [sid_unanimous]

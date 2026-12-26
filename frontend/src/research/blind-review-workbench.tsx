@@ -7,6 +7,7 @@ import { researchKeys } from './query-keys';
 import type { AnnotationTask, BlindAnnotation, BlindMaterial, Role } from './schemas';
 import { PageLinks, pageSlice } from './workspace-controls';
 import { factKeyLabel } from './zh-dict';
+import { ConflictAssessmentControl, initialConflictState, serializeConflictState, type ConflictMode } from './conflict-assessment';
 
 type Decision = BlindAnnotation['expected_decision'];
 
@@ -26,14 +27,22 @@ function ReferenceForm({ task, reviewer, material, existing, onChanged }: {
   const [roles, setRoles] = useState<Role[]>(existing?.required_agents ?? []);
   const [evidence, setEvidence] = useState(existing?.evidence_ids ?? []);
   const [missing, setMissing] = useState(existing?.missing_fields.join('\n') ?? '');
+  const initConflict = initialConflictState(existing?.expected_conflicts);
+  const [conflictMode, setConflictMode] = useState<ConflictMode>(initConflict.mode);
+  const [conflictText, setConflictText] = useState(initConflict.text);
   const [rationale, setRationale] = useState(existing?.rationale ?? '');
   const ownKey = ['own-annotation', task.scenario_id, reviewer];
+  const allEvidenceIds = material.events.flatMap(ev => Object.keys(ev.facts).map(k => `${ev.event_id}:${k}`));
+  const conflictPayload = serializeConflictState(conflictMode, conflictText);
+  const conflictIncomplete = conflictMode === 'present' && (!conflictPayload || conflictPayload.length === 0);
+
   const save = useMutation({
     mutationFn: (label: Decision) => researchApi.saveAnnotation(task.scenario_id, {
       case_id: task.case_id, case_version: task.case_version, trigger_event_id: task.trigger_event_id,
       annotator_id: reviewer, input_sha256: material.input_sha256, evidence_ids: evidence,
       required_agents: roles, expected_decision: label,
       missing_fields: [...new Set(missing.split(/\r?\n/).map(field => field.trim()).filter(Boolean))],
+      ...(conflictPayload !== undefined ? { expected_conflicts: conflictPayload } : {}),
       rationale: rationale.trim(),
     }),
     onSuccess: record => { client.setQueryData(ownKey, record); onChanged(); },
@@ -49,9 +58,9 @@ function ReferenceForm({ task, reviewer, material, existing, onChanged }: {
     <section className="panel blind-material-panel">
       <div className="workspace-section-heading">
         <div><h2>截点材料</h2>
-          <p className="muted">{task.case_id} · v{task.case_version} · 截至 {material.events.at(-1)?.occurred_at}（{task.trigger_event_id}）</p>
+          <p className="muted">{task.case_id} · v{task.case_version} · {material.events.at(-1)?.occurred_at}（{task.trigger_event_id}）</p>
         </div>
-        <span className="pill outline">{material.events.length} 条可见记录</span>
+        <span className="pill outline">{material.events.length} 条记录</span>
       </div>
       <div className="blind-frozen-events">{material.events.map(event =>
         <article key={event.event_id} className={`blind-event-card ${event.event_id === task.trigger_event_id ? 'is-cutoff' : ''}`}>
@@ -71,12 +80,12 @@ function ReferenceForm({ task, reviewer, material, existing, onChanged }: {
     <section className="panel">
       <div className="workspace-section-heading"><h2>参考判断</h2>
         {existing && <span className="pill soft" role="status">已保存 · {reviewer}</span>}</div>
-      {locked ? <p className="muted">{reviewer ? '该截点已有其他标注人的参考，可继续选择待标任务。' : '请先在任务队列中填写标注人编号。'}</p>
+      {locked ? <p className="muted">{reviewer ? '已有他人参考，请选择待标任务。' : '请先填写标注人编号。'}</p>
         : <form className="research-form" onSubmit={e => {
             e.preventDefault();
-            if (decision && roles.length && !busy && !stale) save.mutate(decision);
+            if (decision && roles.length && !busy && !stale && !conflictIncomplete) save.mutate(decision);
           }}>
-          {stale && <p className="notice" role="alert">已保存参考与当前材料指纹不同。请核查原始标注和病例版本。</p>}
+          {stale && <p className="notice" role="alert">材料指纹已变更，请核查版本。</p>}
           <label>预期流程结论
             <select value={decision} required onChange={e => setDecision(e.target.value as Decision)}>
               <option value="" disabled>请选择结论</option>
@@ -90,18 +99,26 @@ function ReferenceForm({ task, reviewer, material, existing, onChanged }: {
                 <input type="checkbox" checked={roles.includes(role)} onChange={() => setRoles(prev => toggle(prev, role))} />
                 <span>{roleNames[role]}</span></label>)}</div>
           </fieldset>
+          <ConflictAssessmentControl
+            mode={conflictMode}
+            text={conflictText}
+            disabled={busy || stale}
+            availableEvidenceIds={allEvidenceIds}
+            onModeChange={setConflictMode}
+            onTextChange={setConflictText}
+          />
           <label>缺失字段（每行一项）
             <textarea rows={2} value={missing} onChange={e => setMissing(e.target.value)} /></label>
           <label>判断依据
             <textarea rows={3} maxLength={2000} value={rationale} onChange={e => setRationale(e.target.value)}
-              placeholder="说明已引用事实、资料缺口或仍需核验的矛盾。" /></label>
-          <p className="muted">已引用 {evidence.length} 项事实，可在上方截点材料中勾选。</p>
+              placeholder="关键事实、缺口或冲突依据" /></label>
+          <p className="muted">已引用 {evidence.length} 项事实</p>
           <InlineError error={save.error || remove.error} />
           <div className="button-group">
-            <button className="button primary" type="submit" disabled={!decision || !roles.length || busy || stale}>
-              <Icon name="check" size={15} />{save.isPending ? '正在保存…' : '保存参考判断'}</button>
+            <button className="button primary" type="submit" disabled={!decision || !roles.length || busy || stale || conflictIncomplete}>
+              <Icon name="check" size={15} />{save.isPending ? '保存中…' : '保存参考'}</button>
             {existing && <button className="button secondary" type="button" disabled={busy}
-              onClick={() => remove.mutate()}>删除我的标注</button>}
+              onClick={() => remove.mutate()}>删除</button>}
           </div>
         </form>}
     </section>

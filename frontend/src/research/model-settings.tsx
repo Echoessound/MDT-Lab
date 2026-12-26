@@ -46,10 +46,10 @@ export function ModelSettingsPage() {
   return <div className="page-enter research-page agent-console">
     <header className="page-heading">
       <div>
-        <h1>专科大模型连接设置</h1>
-        <p>管理可复用的连接方案，为共享默认或指定专科选择模型。</p>
+        <h1>模型连接设置</h1>
+        <p>共享默认与分专科连接方案</p>
       </div>
-      <Link className="button secondary" to="/research/agents"><Icon name="network" size={15} />多智能体协同</Link>
+      <Link className="button secondary" to="/research/agents"><Icon name="network" size={15} />协同拓扑</Link>
     </header>
     {shared.isPending || agents.isPending ? <Loading /> : shared.isError || agents.isError ?
       <ErrorState error={shared.error ?? agents.error} retry={() => { void shared.refetch(); void agents.refetch(); }} /> :

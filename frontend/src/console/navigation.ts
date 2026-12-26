@@ -6,16 +6,16 @@ export type Destination = {
 };
 
 export const destinations: Destination[] = [
-  { label: '病例工作台', href: '/', icon: 'grid', group: '工作区' },
-  { label: '运行记录', href: '/research/runs', icon: 'history', group: '工作区' },
-  { label: '多智能体协同', href: '/research/agents', icon: 'network', group: '工作区' },
-  { label: '编排工作站', href: '/research/orchestration', icon: 'route', group: '工作区' },
+  { label: '病例库', href: '/', icon: 'grid', group: '工作区' },
+  { label: '运行', href: '/research/runs', icon: 'history', group: '工作区' },
+  { label: '协同拓扑', href: '/research/agents', icon: 'network', group: '工作区' },
+  { label: 'DAG 编排', href: '/research/orchestration', icon: 'route', group: '工作区' },
   { label: '实验与盲标', href: '/research/experiments', icon: 'route', group: '工作区' },
-  { label: '数据导入', href: '/research/datasets', icon: 'database', group: '管理' },
-  { label: '模型设置', href: '/settings/models', icon: 'settings', group: '管理' },
+  { label: '数据集', href: '/research/datasets', icon: 'database', group: '管理' },
+  { label: '模型', href: '/settings/models', icon: 'settings', group: '管理' },
 ];
 
-export const help = { label: '使用说明', href: '/roadmap', icon: 'book' };
+export const help = { label: '架构导览', href: '/roadmap', icon: 'book' };
 
 export function locationContext(path: string) {
   const [, first, second, third, fourth] = path.split('/');

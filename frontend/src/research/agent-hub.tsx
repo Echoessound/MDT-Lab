@@ -33,13 +33,13 @@ export function AgentHubPage() {
   return <div className="page-enter research-page agent-console">
     <header className="page-heading">
       <div>
-        <h1>多智能体专科协同中心</h1>
-        <p>实时监视多专科序贯审阅进度、跨科分歧定向协商、证据链溯源与安全门控状态</p>
+        <h1>多智能体协同</h1>
+        <p>实时监视审阅进度、定向协商与安全门控</p>
       </div>
       <div className="button-group">
-        <Link className="button secondary" to="/research/orchestration"><Icon name="route" size={15} />自定义编排工作站</Link>
-        <Link className="button secondary" to="/settings/models"><Icon name="settings" size={15} />专科模型设置</Link>
-        <Link className="button primary" to="/">选择病例发起运行 <Icon name="arrow" size={15} /></Link>
+        <Link className="button secondary" to="/research/orchestration"><Icon name="route" size={15} />DAG 编排</Link>
+        <Link className="button secondary" to="/settings/models"><Icon name="settings" size={15} />模型设置</Link>
+        <Link className="button primary" to="/">病例库 <Icon name="arrow" size={15} /></Link>
       </div>
     </header>
     {runs.isPending ? <Loading /> : runs.isError ? <ErrorState error={runs.error} retry={() => void runs.refetch()} /> :
