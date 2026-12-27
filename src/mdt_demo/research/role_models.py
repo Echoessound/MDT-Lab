@@ -14,7 +14,7 @@ from pydantic import BaseModel, Field, SecretStr, ValidationError
 from .agent_settings import RunLLMGroup
 from .provider import RunLLM, default_response_format, is_deepseek_endpoint, prompt_version, summarize_validation
 from .provider_config import LLMConfigInput, ProviderError
-from .schemas import ROLES
+from .schemas import MAX_TRANSPORT_RETRIES, ROLES
 
 
 BENCHMARK_ROLES = (*ROLES, "general_reviewer")
@@ -26,7 +26,7 @@ _OVERRIDE_FIELDS = _CONFIG_FIELDS | set(_ALIASES) | {"api_key_env", "json_mode",
 class _RequestOptions(BaseModel):
     json_mode: Literal["json_schema", "json_object"] | None = None
     thinking_mode: Literal["auto", "enabled", "disabled", "provider_default"] = "auto"
-    transport_retries: int = Field(default=1, ge=1, le=4, strict=True)
+    transport_retries: int = Field(default=1, ge=1, le=MAX_TRANSPORT_RETRIES, strict=True)
 
 
 @dataclass(frozen=True)

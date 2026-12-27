@@ -39,6 +39,7 @@ from mdt_demo.research.role_models import (
     RoleLLMDispatcher, check_role_retries, load_role_configs, role_model_metadata,
 )
 from mdt_demo.research.provider_config import LLMConfigInput, ProviderError, public_dns_routing
+from mdt_demo.research.schemas import MAX_TRANSPORT_RETRIES
 
 
 def _format_known_usage(suite: dict) -> str:
@@ -290,8 +291,8 @@ def main() -> int:
         args.interleave_seed = 2026
     if args.max_tokens is None:
         args.max_tokens = 2000 if args.mode == "paired" else 800
-    if not 1 <= args.transport_retries <= 4:
-        parser.error("--transport-retries 必须在 1 与 4 之间。")
+    if not 1 <= args.transport_retries <= MAX_TRANSPORT_RETRIES:
+        parser.error(f"--transport-retries 必须在 1 与 {MAX_TRANSPORT_RETRIES} 之间。")
     if args.mode == "paired" and args.max_tokens < 1600:
         print(
             f"提示：当前 paired 模式 --max-tokens={args.max_tokens} 低于 1600，多事件（≥4）截点可能因达到输出上限而被截断；建议 >= 1600。",

@@ -11,7 +11,7 @@ from urllib.parse import urlsplit
 import httpx
 from pydantic import ValidationError
 
-from .schemas import AgentOutput
+from .schemas import MAX_TRANSPORT_RETRIES, AgentOutput
 from .provider_config import LLMConfigInput, ProviderError, canonical_url, resolve_addresses
 
 PROMPT_VERSION = "research-process-review-v1"
@@ -223,8 +223,8 @@ class RunLLM:
         self._config = config.model_copy(deep=True)
         self._transport, self._resolver = transport, resolver
         self._client: httpx.Client | None = None
-        if type(transport_retries) is not int or not 1 <= transport_retries <= 4:
-            raise ValueError("transport_retries must be an integer between 1 and 4")
+        if type(transport_retries) is not int or not 1 <= transport_retries <= MAX_TRANSPORT_RETRIES:
+            raise ValueError(f"transport_retries must be an integer between 1 and {MAX_TRANSPORT_RETRIES}")
         self._transport_retries = transport_retries
         self.execution_source = "provider_http" if transport is None else "injected_transport"
         self.before_http_attempt: Callable[[int], None] | None = None

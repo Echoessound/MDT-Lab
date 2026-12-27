@@ -100,7 +100,9 @@ PUT 请求字段为 `provider`、`base_url`、`model`、`api_key`、`timeout_sec
 
 参数范围：超时 1–60 秒，temperature 0–2，最大输出 Token 128–8192。首次配置或更换地址必须提供密钥；同地址留空可保留该配置已有密钥；新增独立配置不复制默认或其他角色的密钥。GET 和 PUT 返回 `configured`、`has_api_key` 与非敏感参数，永不返回密钥。
 
-模型服务需支持 Chat Completions 的严格 JSON Schema（或 DeepSeek 兼容端点所用的 `json_object` 模式）、`temperature` 和 `max_tokens`。仅接受公开 HTTPS 目的地，不跟随重定向。每次请求至多重试一次；输出必须通过角色、结构和引用校验。连接测试可能产生实际费用；自动化回归测试统一使用离线 `MockTransport`（0 次付费请求），另于 2026-11-25 归档了两次 `deepseek-flash` 小样本线上观测（共 22 次 HTTP 请求），而 PR3 修复后的门控与共识指标尚未执行真实服务线上复测。
+模型服务需支持 Chat Completions 的严格 JSON Schema（或 DeepSeek 兼容端点所用的 `json_object` 模式）、`temperature` 和 `max_tokens`。仅接受公开 HTTPS 目的地，不跟随重定向。输出须通过角色、结构和引用校验。连接测试可能产生实际费用。自动化回归使用离线 `MockTransport`，另于 2026-11-25 归档了两次 `deepseek-flash` 小样本线上观测（共 22 次 HTTP 请求）。PR3 修复后的门控与共识指标仍待真实服务复测。
+
+工作台和实验命令默认每次调用最多重试一次。实验命令支持 `--transport-retries 1..4`，选样绑定的 G05 v1 仍限定为 1。报告的 `model_info.attempts` 是该次有效意见的实际 HTTP 尝试数，含首次请求，须为 1 至 5 的整数。传输、结构纠错等尝试共用同一上限，结构校验最多重试一次。任一尝试缺少某项用量时，该意见对应的 token 总数为 `null`。累计统计另列已知小计。
 
 配置经加密持久保存，重启恢复；每个已接受运行冻结启动时配置。`configuration_source` 为 `agent` / `default` / `unconfigured`，`overridden` 表示是否独立覆盖。DELETE 角色配置恢复继承；DELETE 默认配置保留独立覆盖。只要本次选中角色有缺失，创建 LLM 运行即返回 409，尚未创建运行记录。清除设置不改变正在执行的运行。
 

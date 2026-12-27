@@ -18,6 +18,7 @@ Text = Annotated[str, Field(strict=True, min_length=1, max_length=4000)]
 Scalar = StrictBool | StrictInt | StrictFloat | StrictStr | None
 Role = Literal["oncology", "radiology", "surgery", "pathology"]
 ROLES: tuple[Role, ...] = ("oncology", "radiology", "surgery", "pathology")
+MAX_TRANSPORT_RETRIES = 4
 EventType = Literal[
     "diagnosis", "imaging", "pathology", "molecular_test", "procedure", "treatment",
     "medication", "toxicity", "follow_up", "progression", "recurrence", "observation",
@@ -246,7 +247,8 @@ class ModelInfo(Model):
     provider: Text
     model: Text
     prompt_version: Text
-    attempts: Annotated[StrictInt, Field(ge=1, le=2)]
+    # Initial attempt and all retry types share one per-call limit.
+    attempts: Annotated[StrictInt, Field(ge=1, le=1 + MAX_TRANSPORT_RETRIES)]
     prompt_tokens: Annotated[StrictInt, Field(ge=0)] | None = None
     completion_tokens: Annotated[StrictInt, Field(ge=0)] | None = None
 
