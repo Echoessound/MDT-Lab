@@ -15,6 +15,7 @@ from .cohort_split import scenario_manifest_lines
 from .engine import WorkflowError, _review_input, detect_conflicts, freeze_context, route_case, source_conflicts
 from .experiments import SCENARIO_ID, digest, export_paper_artifacts, load_cases, parse_annotations_text
 from .llm_benchmark import TRAJECTORY_SETTINGS, _extract_conflict_keys, _plurality, aggregate_usage_meters
+from .pilot_run_audit import check_binding, project_run
 from .provider_config import canonical_url
 from .schemas import ROLES, ResearchCase
 
@@ -187,6 +188,26 @@ def _scalars(record, fields):
             (record[key] is None or type(record[key]) in (bool, int, float, str))}
 
 
+def _checked_dev_selection(archive):
+    """Only forward known digest fields and the locked request limit to a scoring pack."""
+    dataset = archive["dataset"]
+    binding = dataset["dev_selection"]
+    rows = archive.get("scenarios")
+    try:
+        check_binding(archive, rows)
+    except (TypeError, KeyError, AttributeError):
+        raise ValueError("开发选样归档缺少可核对的截点信息。") from None
+    if type(archive.get("max_requests")) is not int or binding["request_limit"] != archive["max_requests"]:
+        raise ValueError("开发选样绑定的请求限额与归档不符。")
+    # The runner adds only the method order to the frozen row. Preserve and
+    # recheck every original field, even if the archive plan itself was rehashed.
+    original = [{k: v for k, v in row.items() if k != "trajectory_execution_order"} for row in rows]
+    row_sha = hashlib.sha256("".join(scenario_manifest_lines(original)).encode()).hexdigest()
+    if row_sha != binding["selected_scenario_manifest_sha256"]:
+        raise ValueError("开发选样归档中的冻结截点字段发生变化。")
+    return binding
+
+
 def _archive_metadata(archive):
     fields = _scalars(archive, _SOURCE_FIELDS)
     for alias in ("max_tokens", "max_output_tokens"):
@@ -202,6 +223,8 @@ def _archive_metadata(archive):
         "selected_scenario_manifest_sha256", "selected_scenario_count", "selected_family_count",
         "cohort_scenario_count", "cohort_family_count",
     ))
+    if "dev_selection" in dataset:
+        fields["dataset"]["dev_selection"] = _checked_dev_selection(archive)
     if "scenario_filter" in dataset:
         fields["dataset"]["scenario_filter"] = dataset["scenario_filter"]
     for key, container, dest in (("implementation_sha256", archive, fields),
@@ -349,7 +372,30 @@ def _merge_provenance(entries):
     }
 
 
-def _pilot_binding(path: Path, entries: list[dict], reference_sha: str, selected: dict) -> dict:
+def _check_pilot_usage(plan, usage_evidence, matrices):
+    """Check cumulative costs against all attempts and retained costs against the six unique traces."""
+    meters = []
+    attempts = unconfirmed = 0
+    for source, (usage, count, pending, scenarios) in zip(plan["source_archives"], usage_evidence, strict=True):
+        expected = {"usage": usage, "attempt_count": count, "scenario_count": scenarios}
+        if digest({key: source.get(key) for key in expected}) != digest(expected):
+            raise ValueError("G05 计划中的单批用量或计数与归档尝试账本不一致。")
+        meters.append(usage)
+        attempts += count
+        unconfirmed += pending
+    cumulative = aggregate_usage_meters(meters)
+    cumulative["wall_clock_ms"] = round(sum(m["wall_clock_ms"] for m in meters), 2)
+    latest = aggregate_usage_meters(
+        trace for matrix in matrices.values() for trace in matrix["trajectories"].values()
+    )
+    expected = {"cumulative_usage": cumulative, "latest_usage": latest,
+                "attempt_count": attempts, "unconfirmed_http_attempts": unconfirmed}
+    if digest({key: plan.get(key) for key in expected}) != digest(expected):
+        raise ValueError("G05 计划中的累计用量、保留轨迹用量或尝试计数与归档账本不一致。")
+
+
+def _pilot_binding(path: Path, entries: list[dict], reference_sha: str, selected: dict, *,
+                   usage_evidence, matrices, selected_usage) -> dict:
     """Bind the already loaded scoring inputs to one audited development plan."""
     plan = json.loads(path.read_bytes(), object_pairs_hook=_unique_archive_keys)
     if not isinstance(plan, dict) or plan.get("protocol_version") != "mdt-g05-planning-v1":
@@ -368,6 +414,12 @@ def _pilot_binding(path: Path, entries: list[dict], reference_sha: str, selected
     if (not isinstance(sources, list) or not all(isinstance(source, dict) for source in sources)
             or [source.get("sha256") for source in sources] != [entry["results_sha256"] for entry in entries]):
         raise ValueError("归档文件或顺序与 G05 先导计划不一致。")
+    _check_pilot_usage(plan, usage_evidence, matrices)
+    bindings = [e["dataset"]["dev_selection"] for e in entries if "dev_selection" in e["dataset"]]
+    if bindings and (len(entries) != 1 or digest(plan.get("dev_selection")) != digest(bindings[0])):
+        raise ValueError("评分计划与运行时绑定的开发选样或请求限额不同。")
+    if selected_usage is not None and digest(plan.get("execution_by_cell")) != digest(selected_usage["execution_by_cell"]):
+        raise ValueError("计划中的分格执行记录与归档账本不一致。")
     count = sum(len(entry["scenario_ids"]) for entry in entries)
     if (any(entry["dataset"].get("split_filter") != "dev" for entry in entries)
             or plan.get("test_scenarios_evaluated") != 0 or plan.get("scenario_count") != count
@@ -400,9 +452,6 @@ def score_llm_archive(archive_path: Path | Sequence[Path], annotations_path: Pat
         targets = FULL_PACK_FILES
     protected = {p.resolve() for p in (*archive_paths, annotations_path, *(cohort_inputs or []))}
     if pilot_plan_path is not None:
-        # Planning also uses this module's archive reader.
-        from .pilot_planning import _audit_methods, _reconcile_attempts
-
         protected.add(pilot_plan_path.resolve())
     if inside_frozen_cohort(output_dir) or any((output_dir / n).resolve() in protected or
                                                inside_frozen_cohort((output_dir / n).resolve().parent) for n in targets):
@@ -410,10 +459,25 @@ def score_llm_archive(archive_path: Path | Sequence[Path], annotations_path: Pat
 
     matrices, family_map, cases, originals = {}, {}, {}, {}
     entries, splits, manifests = [], set(), set()
+    usage_evidence = []
+    selected_records = selected_usage = None
     for path in archive_paths:
         archive, entry = _read_archive(path, include_evidence_ablation)
-        if pilot_plan_path is not None:
-            _reconcile_attempts(archive)
+        if "dev_selection" in entry["dataset"] and len(archive_paths) != 1:
+            raise ValueError("已绑定完整开发选样的归档不能与其他批次合并评分。")
+        if pilot_plan_path is not None or "dev_selection" in entry["dataset"]:
+            # Planning also uses this module's archive reader.
+            from .pilot_planning import _reconcile_attempts
+
+            try:
+                usage, _, count = _reconcile_attempts(archive)
+            except (AttributeError, KeyError, TypeError, IndexError, ArithmeticError):
+                raise ValueError("归档的尝试账本或轨迹记录格式无效。") from None
+            unconfirmed = sum(item["unconfirmed"] for item in archive["attempt_history"])
+            usage_evidence.append((usage, count, unconfirmed, len(archive["matrices"])))
+            if "dev_selection" in entry["dataset"]:
+                # Project from the same bytes as the validated results, never reopen the archive.
+                selected_records, selected_usage = project_run(archive)
         dataset, batch = archive["dataset"], archive["matrices"]
         if matrices.keys() & batch.keys():
             raise ValueError("归档间含重复截点。")
@@ -470,6 +534,8 @@ def score_llm_archive(archive_path: Path | Sequence[Path], annotations_path: Pat
                     matrix["frozen_input_sha256"] != digest(frozen.model_dump(mode="json")))):
             raise ValueError(f"{sid} 的冻结输入与同一病例版本的可见材料不一致。")
         if pilot_plan_path is not None:
+            from .pilot_planning import _audit_methods
+
             _, passed = _audit_methods(frozen, matrix)
             if passed != TRAJECTORY_SETTINGS.keys():
                 raise ValueError("G05 评分归档未通过逐轨迹的独立时序复核。")
@@ -489,7 +555,8 @@ def score_llm_archive(archive_path: Path | Sequence[Path], annotations_path: Pat
     reference_sha = hashlib.sha256(reference_bytes).hexdigest()
     binding = {}
     if pilot_plan_path is not None:
-        binding = _pilot_binding(pilot_plan_path, entries, reference_sha, selected)
+        binding = _pilot_binding(pilot_plan_path, entries, reference_sha, selected,
+                                 usage_evidence=usage_evidence, matrices=matrices, selected_usage=selected_usage)
     scores = evaluation.evaluate_library(
         list(cases.values()), annotations=selected, matrices=matrices, case_family_map=family_map,
         trigger_scope="archived",
@@ -514,6 +581,8 @@ def score_llm_archive(archive_path: Path | Sequence[Path], annotations_path: Pat
         "reference_validation_sha256": hashlib.sha256(Path(blind_review.__file__).read_bytes()).hexdigest(),
         "archive_reader_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
     }
+    if selected_usage is not None:
+        provenance["dev_run_usage"] = selected_usage
     if include_evidence_ablation:
         provenance["evidence_ablation"] = {
             "status": "derived" if a5_rows else "not_applicable",
@@ -535,7 +604,7 @@ def score_llm_archive(archive_path: Path | Sequence[Path], annotations_path: Pat
         paper_files = export_full_archive_pack(
             output_dir, scores, provenance, cases=cases, matrices=matrices, archive_entries=entries,
             archive_paths=archive_paths, annotations_path=annotations_path, frozen_cohort=frozen_cohort,
-            pilot_plan_path=pilot_plan_path,
+            pilot_plan_path=pilot_plan_path, selected_records=selected_records,
             cohort_inputs=cohort_inputs or [], include_evidence_ablation=include_evidence_ablation,
         )
     else:

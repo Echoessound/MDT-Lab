@@ -165,6 +165,16 @@ def _cutoffs(cases, dev, calibration, reversed_families):
 
 
 def _cutoffs_and_pool(cases, dev, calibration, reversed_families):
+    summary, candidates = _cutoffs_and_rows(cases, dev, calibration, reversed_families)
+    return summary, _pool(candidates)
+
+
+def _pool(rows):
+    """Expose only the three design variables used by the quota calculation."""
+    return [(row["case_family_id"], row["trigger_event_type"], row["visible_event_count"]) for row in rows]
+
+
+def _cutoffs_and_rows(cases, dev, calibration, reversed_families):
     if not calibration or not calibration.keys() <= dev.keys():
         raise ValueError("校准范围不属于开发清单。")
     excluded = {dev[sid]["case_family_id"] for sid in calibration}
@@ -242,10 +252,10 @@ def _cutoffs_and_pool(cases, dev, calibration, reversed_families):
             for label in ("visible", "visible_without_notice", "later", "later_without_notice")
         },
     }
-    # The matching calculation only needs class membership, never raw facts or outcomes.
-    pool = [(row["case_family_id"], row["trigger_event_type"], row["visible_event_count"])
-            for row in pools["visible_without_notice"] if row["case_family_id"] not in reversed_families]
-    return summary, pool
+    # Preserve the parent manifest order used by the runner's --scenario-id filter.
+    eligible = {row["scenario_id"] for row in pools["visible_without_notice"]
+                if row["case_family_id"] not in reversed_families}
+    return summary, [row for sid, row in dev.items() if sid in eligible]
 
 
 def _archived_inputs(root, pins):
@@ -290,6 +300,12 @@ def _rebuild_inputs(cache, pins):
 
 
 def _verified_development(raw_dir=None):
+    report, candidates, _ = _verified_candidates(raw_dir)
+    return report, _pool(candidates)
+
+
+def _verified_candidates(raw_dir=None):
+    """One source replay for the capacity report and the development-only draw."""
     root = packets.ROOT
     pins = json.loads((root / "docs/dev_baseline_sha256.json").read_bytes())["acrin_unseen"]
     if pins["subset_manifest.jsonl"] != packets.SCOPE_SHA256:
@@ -308,7 +324,7 @@ def _verified_development(raw_dir=None):
         raise ValueError("校准截点重复。")
     sources = audit_source_events(cases, cache)
     intervals, reversed_families = _intervals(cases)
-    cutoffs, pool = _cutoffs_and_pool(cases, dev, calibration, reversed_families)
+    cutoffs, candidates = _cutoffs_and_rows(cases, dev, calibration, reversed_families)
     if (sources["events"] != cutoffs["replayed"]
             or sources["radiotherapy_pairs"]["reversed"] != intervals["reversed_radiotherapy"]["pairs"]):
         raise ValueError("原表计数与冻结重放不一致。")
@@ -316,7 +332,7 @@ def _verified_development(raw_dir=None):
         "protocol_version": "acrin-source-timing-dev-v1", "scope_sha256": pins["subset_manifest.jsonl"],
         "dataset_sha256": pins["dataset_manifest.json"], "parent_scenarios_sha256": pins["scenario_manifest.jsonl"],
         "calibration_sha256": packets.TASK_SHA256, "sources": sources, "intervals": intervals, "cutoffs": cutoffs,
-    }, pool
+    }, candidates, cases
 
 
 def audit(raw_dir=None):

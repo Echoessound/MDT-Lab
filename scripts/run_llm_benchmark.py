@@ -22,7 +22,8 @@ from mdt_demo.api_schemas import APIError
 from mdt_demo.research.acrin_timing import require_visible_registration
 from mdt_demo.research.cohort_freeze import inside_frozen_cohort, replay_frozen_split
 from mdt_demo.research.cohort_split import scenario_manifest_lines
-from mdt_demo.research.experiments import load_cases
+from mdt_demo.research.engine import WorkflowError
+from mdt_demo.research.experiments import digest, load_cases
 from mdt_demo.research.llm_benchmark import (
     evaluate_llm_ablation_matrix,
     g01_request_plan,
@@ -31,10 +32,12 @@ from mdt_demo.research.llm_benchmark import (
     trajectory_order,
 )
 from mdt_demo.research.llm_checkpoint import (
-    RESULTS, BatchPaused, TrajectoryCheckpoint, build_plan, open_checkpoint,
+    RESULTS, BatchPaused, TrajectoryCheckpoint, build_plan, check_selection_checkpoint, open_checkpoint,
 )
 from mdt_demo.research.provider import RunLLM, default_response_format, is_deepseek_endpoint, prompt_version
-from mdt_demo.research.role_models import RoleLLMDispatcher, load_role_configs, role_model_metadata
+from mdt_demo.research.role_models import (
+    RoleLLMDispatcher, check_role_retries, load_role_configs, role_model_metadata,
+)
 from mdt_demo.research.provider_config import LLMConfigInput, ProviderError, public_dns_routing
 
 
@@ -45,7 +48,7 @@ def _format_known_usage(suite: dict) -> str:
     )
 
 
-def _paired_inputs(args):
+def _paired_inputs(args, *, selection=None):
     if args.frozen_cohort is not None:
         cases, manifest, rows = replay_frozen_split(args.frozen_cohort, args.cohort_input, args.split_filter)
         manifest_bytes = (args.frozen_cohort / "dataset_manifest.json").read_bytes()
@@ -75,6 +78,11 @@ def _paired_inputs(args):
             for event in (case.timeline if args.triggers == "all" else case.timeline[-1:])
         ]
     scenario_filter = list(dict.fromkeys(getattr(args, "scenario_id", None) or []))
+    if selection is not None:
+        scenario_filter = [row["scenario_id"] for row in rows if row["scenario_id"] in selection.ids]
+        if (not scenario_filter or dataset["dataset_manifest_sha256"] != selection.design["dataset_sha256"]
+                or dataset["scenario_manifest_sha256"] != selection.design["parent_scenarios_sha256"]):
+            raise ValueError("冻结父清单与开发选样不符。")
     if scenario_filter:
         available = {row["scenario_id"] for row in rows}
         unknown = [sid for sid in scenario_filter if sid not in available]
@@ -96,12 +104,48 @@ def _paired_inputs(args):
     dataset = {**dataset, "selected_scenario_count": len(rows)}
     if not rows:
         raise ValueError("所选队列没有可执行的截点。")
+    if selection is not None:
+        dataset["dev_selection"] = selection.run_binding(rows, args.max_requests)
     cases_by_version = {(case.case_id, case.version): case for case in cases}
     planned = [(row, cases_by_version[row["case_id"], row["case_version"]]) for row in rows]
     # Check the entire selected batch before acquiring DNS, provider, or checkpoint resources.
     for row, case in planned:
         require_visible_registration(case, row["trigger_event_id"])
     return dataset, planned
+
+
+def _selected_inputs(args):
+    """Read one pinned draw and verify the actual inputs before any provider setup."""
+    from mdt_demo.research.pilot_planning import _dev_selection, _development_index
+
+    if args.selection.is_symlink() or not args.selection.is_file():
+        raise ValueError("选样清单应为独立文件。")
+    if args.output_dir is not None and (
+        inside_frozen_cohort(args.output_dir) or args.output_dir.resolve().is_relative_to(args.selection.resolve().parent)
+    ):
+        raise ValueError("批次输出目录应与选样材料分开。")
+    if args.role_config is not None:
+        check_role_retries(args.role_config, args.transport_retries)
+    scope = _development_index(args.frozen_cohort, args.scope_manifest)
+    selection = _dev_selection(args.selection, args.expected_selection_sha256, scope)
+    dataset, planned = _paired_inputs(args, selection=selection)
+    run_sha = digest(dataset["dev_selection"])
+    if args.expected_run_binding_sha256 is not None and args.expected_run_binding_sha256.lower() != run_sha:
+        raise ValueError("运行选样和请求限额与预检摘要不一致。")
+    if not args.check_selection:
+        check_selection_checkpoint(args.output_dir, dataset["dev_selection"], args.resume)
+    bounds = selection.design["request_bounds"]
+    quota = selection.design["coverage_with_reserve"]
+    summary = {
+        "protocol_version": "acrin-dev-run-check-v1", **dataset["dev_selection"],
+        "run_binding_sha256": run_sha,
+        "family_count": dataset["selected_family_count"], "scenario_count": len(planned),
+        "algorithm": selection.design["algorithm"],
+        "by_trigger": quota["by_trigger"], "by_history": quota["by_history"],
+        "request_bounds": bounds, "covers_routed_bound": args.max_requests >= bounds["routed_request_bound"],
+        "provider_requests_sent": 0, "test_scenarios_evaluated": 0,
+    }
+    return dataset, planned, summary
 
 
 def _run_paired(args, config, thinking_mode, role_configs, dataset, planned):
@@ -160,8 +204,12 @@ def _run_paired(args, config, thinking_mode, role_configs, dataset, planned):
         except BatchPaused as exc:
             reason = str(exc)
             checkpoint.publish_status("paused", reason)
-            print(f"{args.output_dir} · 批次暂停（{reason}），续跑使用 --resume；"
-                  "失败或中断轨迹使用 --retry-failed，调整总请求上限使用 --max-requests。")
+            if "dev_selection" in dataset:
+                print(f"开发选样批次暂停（{reason}）。累计请求上限已固定。"
+                      "如额度尚有剩余，可用原参数加 --resume 续跑，必要时加 --retry-failed。")
+            else:
+                print(f"{args.output_dir} · 批次暂停（{reason}），续跑使用 --resume；"
+                      "失败或中断轨迹使用 --retry-failed，调整总请求上限使用 --max-requests。")
             return 3
         except KeyboardInterrupt:
             checkpoint.publish_status("paused", "keyboard_interrupt")
@@ -201,7 +249,13 @@ def main() -> int:
     parser.add_argument("--cohort-input", type=Path, action="append", default=[],
                         help="按冻结清单的来源顺序传入各非 seed 来源的本地文件，可重复")
     parser.add_argument("--split-filter", choices=["dev", "test"], help="运行冻结队列时必须指定开发集或测试集")
-    parser.add_argument("--output-dir", type=Path, required=True)
+    parser.add_argument("--scope-manifest", type=Path, help="开发选样所属的完整病例族范围 JSONL")
+    parser.add_argument("--selection", type=Path, help="已独立重放核验的开发选样清单 selection.json")
+    parser.add_argument("--expected-selection-sha256", help="独立留存的选样原件 SHA-256")
+    parser.add_argument("--expected-run-binding-sha256", help="核对预检时独立留存的选样与累计限额摘要")
+    parser.add_argument("--check-selection", action="store_true",
+                        help="仅离线核对开发选样、冻结输入和请求限额，输出汇总 JSON 后退出")
+    parser.add_argument("--output-dir", type=Path, help="除 --check-selection 外必须提供")
     parser.add_argument("--resume", action="store_true", help="显式继续同一配对批次，复用已完成轨迹")
     parser.add_argument("--retry-failed", action="store_true", help="在 --resume 时重新尝试失败或中断轨迹")
     parser.add_argument("--max-requests", type=int, help="配对批次累计 HTTP 尝试硬上限，含重试及恢复前的用量")
@@ -216,6 +270,20 @@ def main() -> int:
     parser.add_argument("--scenario-id", action="append", default=[],
                         help="可选（paired 模式）：仅运行指定的场景编号（可重复传入，须位于当前所选范围内）")
     args = parser.parse_args()
+    draw_options = (args.selection, args.scope_manifest, args.expected_selection_sha256)
+    selected_run = (args.check_selection or args.expected_run_binding_sha256 is not None
+                    or any(value is not None for value in draw_options))
+    if not args.check_selection and args.output_dir is None:
+        parser.error("需要 --output-dir。")
+    if selected_run:
+        if (not all(draw_options) or args.mode != "paired" or args.frozen_cohort is None
+                or args.split_filter != "dev" or args.scenario_id):
+            parser.error("开发选样需要 --mode paired、--frozen-cohort、--split-filter dev、--scope-manifest、"
+                         "--selection 和 --expected-selection-sha256，不能手动指定 --scenario-id。")
+        if args.repeat_index != 1 or args.transport_retries != 1 or args.max_requests is None:
+            parser.error("开发选样须显式指定 --max-requests，重复序号和传输重试次数均为 1。")
+        if args.check_selection and (args.resume or args.retry_failed):
+            parser.error("--check-selection 不会打开检查点，请勿同时要求恢复批次。")
     if args.mode != "paired" and (args.interleave or args.interleave_seed is not None or args.rule_hints == "off"):
         parser.error("轨迹交错和规则提示消融需要 --mode paired。")
     if args.interleave_seed is None:
@@ -245,6 +313,17 @@ def main() -> int:
     elif args.split_filter is not None or args.cohort_input:
         parser.error("--split-filter 和 --cohort-input 需要配合 --frozen-cohort 使用")
 
+    if selected_run:
+        try:
+            dataset, planned, summary = _selected_inputs(args)
+        except (APIError, WorkflowError, ValueError, OSError, RuntimeError, TypeError,
+                LookupError, AttributeError, OverflowError):
+            # Invalid sources can include file names, scenario IDs or clinical values in diagnostics.
+            parser.error("开发选样核对失败，请核对独立摘要、完整范围、来源文件、分格、角色重试、请求限额及检查点。")
+        if args.check_selection:
+            print(json.dumps(summary, ensure_ascii=False, sort_keys=True, allow_nan=False, indent=2))
+            return 0
+
     environ = os.environ
     if args.env_file is not None:
         if not args.env_file.is_file():
@@ -257,6 +336,8 @@ def main() -> int:
             role_configs, issues = load_role_configs(args.role_config, defaults=vars(args), environ=environ)
         except ValueError as exc:
             parser.error(str(exc))
+        if selected_run and any(role.transport_retries != 1 for role in role_configs.values()):
+            parser.error("角色重试次数与选样方案不一致。")
         reviewer = role_configs.get("general_reviewer")
         config = reviewer.config if reviewer else None
         args.json_mode = reviewer.response_format_mode if reviewer else None
@@ -314,7 +395,7 @@ def main() -> int:
         parser.error("模型配置待补充或修正：" + ", ".join(item.get("environment_variable", item["field"]) for item in issues))
 
     try:
-        if args.mode == "paired":
+        if args.mode == "paired" and not selected_run:
             dataset, planned = _paired_inputs(args)
         args.output_dir.mkdir(parents=True, exist_ok=True)
         with ExitStack() as dns_contexts:

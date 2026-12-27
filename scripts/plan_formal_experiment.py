@@ -7,6 +7,7 @@ from tempfile import TemporaryDirectory
 
 from mdt_demo.api_schemas import APIError
 from mdt_demo.research.cohort_freeze import inside_frozen_cohort
+from mdt_demo.research.experiments import digest
 from mdt_demo.research.pilot_planning import build_pilot_plan
 
 
@@ -14,6 +15,7 @@ _REASONS = {
     "protocol_and_test_references_not_locked": "尚未提供绑定先导报告与独立参考指纹的冻结方案",
     "independent_dev_references_incomplete": "开发截点的独立参考尚未齐备",
     "review_originals_not_replayed": "须从独立初标 CSV 和必要的仲裁表复算本轮共识",
+    "selection_review_report_not_verified": "选样批次须用 --expected-report-sha256 核对独立留存的一致性报告摘要和整批盲标产物",
     "reference_consensus_unverified": "部分参考缺少可核对的双人初标或独立仲裁来源，相关统计仅供探索",
     "mixed_reference_protocols": "开发参考使用了多个标注协议版本，需统一口径后复核",
     "overlapping_review_roles": "同批记录中有人兼任初标与仲裁，需核对评阅人分工和原件",
@@ -118,6 +120,32 @@ def _reference_lines(plan):
     return lines
 
 
+def _cell_lines(cells):
+    names = {"observation": "观察", "imaging": "影像", "treatment": "治疗", "follow_up": "随访"}
+    lines = [
+        "", "## 按触发事件和可见病史核对执行情况", "",
+        "病史长度包含触发事件。每族一个截点，每个截点有六条独立轨迹。"
+        "前三个计数列按截点统计，轨迹状态取最后一次尝试。累计请求包含重试、重跑和未确认预留。",
+        "", "| 触发事件及可见事件数 | 计划 | 六条均完成 | A3 和 B3 均完成 | 轨迹完成 / 部分 / 失败 | 累计请求 | 未确认 | 累计秒 | 失败角色调用及次数 |",
+        "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |",
+    ]
+    for row in cells:
+        states, usage = row["trajectory_status_counts"], row["cumulative_usage"]
+        errors = "、".join(f"`{k}` × {v}" for k, v in sorted(row["failed_role_calls"].items())) or "无"
+        lines.append(
+            f"| {names[row['trigger_event_type']]} · {row['history_band']} | {row['planned_scenarios']} | "
+            f"{row['all_completed_scenarios']} | {row['a3_b3_completed_scenarios']} | "
+            f"{states.get('completed', 0)} / {states.get('incomplete', 0)} / {states.get('failed', 0)} | "
+            f"{usage['llm_calls']} | {row['unconfirmed_http_attempts']} | {usage['wall_clock_ms'] / 1000:.3f} | {errors} |"
+        )
+    lines.extend([
+        "", "错误码只统计保留轨迹中最终失败的角色调用，已通过重试恢复的调用不计为失败。"
+        "没有可核对错误码的失败计为 unclassified。A3 和 B3 均完成只说明执行状态，计算召回差还需要时序审计和必要专科参考。"
+        "各格的 token 回执数及已知小计见 pilot_plan.json 的 execution_by_cell。",
+    ])
+    return lines
+
+
 def render_report(plan):
     gate = plan["unseal_gate"]
     costs, latest = plan["cumulative_usage"], plan["latest_usage"]
@@ -198,6 +226,21 @@ def render_report(plan):
         "", f"先导计划 SHA-256 `{gate['pilot_plan_sha256']}`。计算时剔除 unseal_gate，并对规范化 JSON 取摘要。"
         "来源指纹、配对差和请求预算见 [pilot_plan.json](pilot_plan.json)。",
     ])
+    if selection := plan.get("dev_selection"):
+        lines.extend([
+            "", "## 开发选样核对", "",
+            f"归档与选样清单逐截点对应，每个病例族仅取一个截点。选样清单 SHA-256 "
+            f"`{selection['selection_sha256']}`。选样方案和所选截点清单的摘要见 pilot_plan.json 的 dev_selection。"
+            "本项仅核对选样范围和清单指纹。请另用 scripts/prepare_acrin_pilot.py verify 重放抽样并逐字节核对两份评阅包。",
+        ])
+        if "request_limit" in selection:
+            lines.extend(["", f"选样与限额摘要为 `{digest(selection)}`，请与预检时留存的 run_binding_sha256 比对。",
+                          "", f"累计登记 {costs['llm_calls']:,} 次请求，上限为 {selection['request_limit']:,} 次，"
+                          f"剩余 {selection['request_limit'] - costs['llm_calls']:,} 次。"
+                          f"其中 {costs['llm_calls'] - latest['llm_calls']:,} 次来自已被替代的轨迹尝试。"
+                          f"全批有 {plan['unconfirmed_http_attempts']:,} 次预留尚未确认，均计入累计额度。"])
+    if plan.get("execution_by_cell"):
+        lines.extend(_cell_lines(plan["execution_by_cell"]))
     if selected := gate.get("selected_scale"):
         message = ("在这一假设下可达到目标半宽。" if selected["meets_worst_case_precision"]
                    else "最保守假设下无法保证目标半宽。须结合可评估族数与方差依据复核精度。")
@@ -241,6 +284,9 @@ def main():
     parser = argparse.ArgumentParser(description="仅使用开发集配对归档，估算正式实验用量、配对精度并检查封存条件。")
     parser.add_argument("--cohort", type=Path, required=True, help="冻结清单目录")
     parser.add_argument("--scope-manifest", type=Path, help="从父清单按完整病例族筛选的场景子集")
+    parser.add_argument("--selection", type=Path, help="要求开发配对归档完整覆盖所给 selection.json 中的选样截点")
+    parser.add_argument("--expected-selection-sha256", help="独立留存的开发选样清单原始文件 SHA-256")
+    parser.add_argument("--expected-run-binding-sha256", help="独立留存的选样与限额预检摘要")
     parser.add_argument("--archives", nargs="+", type=Path, required=True, help="一份或多份 llm_paired_results.json")
     parser.add_argument("--annotations", type=Path, help="绑定材料指纹的开发集独立参考")
     parser.add_argument("--review-tasks", type=Path, help="从原件复算共识时使用的开发集盲标任务 JSONL")
@@ -260,6 +306,8 @@ def main():
                                 target_half_width=args.target_half_width, request_budget=args.request_budget,
                                 annotations_path=args.annotations, protocol_path=args.protocol,
                                 scope_manifest=args.scope_manifest, review_tasks_path=args.review_tasks,
+                                selection_path=args.selection, expected_selection_sha256=args.expected_selection_sha256,
+                                expected_run_binding_sha256=args.expected_run_binding_sha256,
                                 rater_csvs=args.rater_csv, adjudication_csv=args.adjudication_csv,
                                 expected_report_sha256=args.expected_report_sha256)
         publish_plan(args.output_dir, plan)

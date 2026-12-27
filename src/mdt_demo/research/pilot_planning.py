@@ -24,6 +24,8 @@ from .llm_benchmark import (
     RULE_HINT_KEYS, TRAJECTORY_SETTINGS, _model_context_matches_source, _plurality, aggregate_usage_meters,
 )
 from .llm_checkpoint import default_request_limit_per_scenario
+from .pilot_budget import balanced_request_bounds
+from .pilot_run_audit import TRIGGERS, cell_counts, project_run, visible_digest
 from .role_models import BENCHMARK_ROLES
 from .schemas import ResearchCase
 from .temporal_audit import audit_temporal_boundary
@@ -104,6 +106,97 @@ def _development_index(cohort, scope_manifest):
                   manifest["scenario_manifest_sha256"], scope_sha, tuple(sorted(held_counts.values(), reverse=True)))
 
 
+@dataclass(frozen=True)
+class _DevSelection:
+    ids: frozenset[str]
+    tasks_sha256: str
+    binding: dict
+    design: dict
+
+    def run_binding(self, rows, request_limit):
+        """Recompute the v1 cell counts and budget on the actual frozen run inputs."""
+        try:
+            counts, totals = cell_counts(rows)
+            per_trigger = self.design["per_trigger"]
+            bounds = balanced_request_bounds(TRIGGERS, per_trigger)
+            quota = self.design["coverage_with_reserve"]
+            selected = hashlib.sha256("".join(scenario_manifest_lines(rows)).encode()).hexdigest()
+            if (selected != self.binding["selected_scenario_manifest_sha256"]
+                    or any(sum(n.values()) != per_trigger for n in counts.values())
+                    or digest(counts) != digest(quota["by_trigger"]) or digest(totals) != digest(quota["by_history"])
+                    or any(type(self.design[k]) is not int or self.design[k] != 1
+                           for k in ("repeats", "transport_retries"))
+                    or digest(bounds) != digest(self.design["request_bounds"])
+                    or type(request_limit) is not int or not 0 <= request_limit <= bounds["default_request_limit"]):
+                raise ValueError
+        except (ValueError, KeyError, TypeError, RecursionError):
+            raise ValueError("开发选样的实际分格、重复次数或请求限额与预登记不一致。") from None
+        return {**self.binding, "scope_sha256": self.design["scope_sha256"], "request_limit": request_limit,
+                "visible_scenarios_sha256": visible_digest(rows)}
+
+
+def _check_draw_rank(design, rank):
+    """Validate the declared index range only. Independent draw replay also needs the seed."""
+    limits = [design["feasible_assignments"]]
+    if design["algorithm"] == "equal_family_marginals_then_uniform_cutoff_v1":
+        n, k = design["eligible_families"], design["families"]
+        if (type(n) is not int or type(k) is not int or not 0 < k <= n
+                or design["draw_space_size"] != str(n // math.gcd(n, k))):
+            raise ValueError
+        limits.append(design["draw_space_size"])
+    elif (design["algorithm"] != "uniform_family_assignment_then_uniform_cutoff_v1"
+          or design["draw_space_size"] != design["feasible_assignments"]):
+        raise ValueError
+    if not re.fullmatch(r"0|[1-9][0-9]*", rank):
+        raise ValueError
+    for limit in limits:
+        if not re.fullmatch(r"[1-9][0-9]*", limit) or int(rank) >= int(limit):
+            raise ValueError
+
+
+def _dev_selection(path: Path, expected: str, scope: _Scope) -> _DevSelection:
+    """Bind the independently retained draw, never a partial-family --scope-manifest."""
+    if scope.subset_sha is None:
+        raise ValueError("开发选样须同时指定完整病例族的 --scope-manifest。")
+    raw = path.read_bytes()
+    selection_sha = hashlib.sha256(raw).hexdigest()
+    if not isinstance(expected, str) or selection_sha != expected.lower():
+        raise ValueError("开发选样清单与独立留存的摘要不符。")
+    try:
+        selection = json.loads(raw, object_pairs_hook=_unique_archive_keys)
+        design = selection["design"]
+        design_sha = digest(design)
+        ids = selection["scenario_ids"]
+        artifacts = selection["artifact_sha256"]
+        tasks_sha = artifacts["dev_tasks.jsonl"]
+        _check_draw_rank(design, selection["assignment_rank"])
+        if (selection["protocol_version"] != "acrin-dev-selection-v1"
+                or design["protocol_version"] != "acrin-dev-draw-v1" or design["split"] != "dev"
+                or not re.fullmatch(r"[0-9a-f]{64}", design["seed_sha256"])
+                or artifacts.keys() != {"dev_tasks.jsonl", "ACRIN_pilot_A.zip", "ACRIN_pilot_B.zip"}
+                or design["dataset_sha256"] != scope.dataset_sha
+                or design["scope_sha256"] != scope.subset_sha
+                or design["parent_scenarios_sha256"] != scope.parent_scenario_sha
+                or selection["design_sha256"] != design_sha
+                or any(not re.fullmatch(r"[0-9a-f]{64}", sha) for sha in artifacts.values())
+                or not isinstance(ids, list) or not ids or not all(isinstance(sid, str) for sid in ids)
+                or type(design["families"]) is not int or design["families"] != len(ids)):
+            raise ValueError
+        wanted = frozenset(ids)
+        rows = [row for sid, row in scope.dev.items() if sid in wanted]
+        manifest_sha = hashlib.sha256("".join(scenario_manifest_lines(rows)).encode()).hexdigest()
+        if (ids != [row["scenario_id"] for row in rows]
+                or len({row["case_family_id"] for row in rows}) != len(ids)
+                or selection["selected_scenario_manifest_sha256"] != manifest_sha):
+            raise ValueError
+    except (ValueError, TypeError, KeyError, RecursionError):
+        raise ValueError("开发选样的方案、指纹、父清单顺序或一族一截点约束不符。") from None
+    return _DevSelection(wanted, tasks_sha, {
+        "selection_sha256": selection_sha, "design_sha256": design_sha,
+        "selected_scenario_manifest_sha256": manifest_sha,
+    }, design)
+
+
 def _verify_selection(dataset, matrices, scope):
     """Bind both the legacy custom pilot and native frozen-cohort runs to the selected release."""
     sources = dataset.get("source_sha256", {})
@@ -179,7 +272,18 @@ def _audit_methods(frozen, matrix):
     return methods, passed
 
 
-def _verify_trace(trace, tid, archive, matrix):
+def _retry_limits(archive):
+    roles = archive.get("role_models", {})
+    if roles and set(roles) != set(BENCHMARK_ROLES):
+        raise ValueError("归档的角色模型配置不完整。")
+    limits = ({role: config.get("transport_retries") for role, config in roles.items()} if roles
+              else dict.fromkeys(BENCHMARK_ROLES, archive.get("transport_retries", 1)))
+    if any(type(n) is not int or not 1 <= n <= 4 for n in limits.values()):
+        raise ValueError("归档的传输重试次数无效。")
+    return limits
+
+
+def _verify_trace(trace, tid, archive, matrix, retry_limits):
     """Recompute the retained meter from individual HTTP attempts and decisions from the report."""
     report = trace.get("report") or {}
     hints = archive.get("rule_hints_mode", "on")
@@ -225,6 +329,8 @@ def _verify_trace(trace, tid, archive, matrix):
         if not isinstance(records, list) or not records or any(
                 type(item.get("attempt")) is not int or item["attempt"] != i for i, item in enumerate(records, 1)):
             raise ValueError("模型请求明细缺失或尝试编号不连续。")
+        if call["agent_id"] not in retry_limits or len(records) > 1 + retry_limits[call["agent_id"]]:
+            raise ValueError("模型请求次数超出该角色的重试上限。")
         attempts.extend(records)
     if (len(attempts) != trace["llm_calls"] or len(attempts) - len(calls) != trace["retry_count"]
             or len(calls) != trace["agent_calls"]):
@@ -246,6 +352,8 @@ def _reconcile_attempts(archive):
     history = archive.get("attempt_history")
     if not isinstance(history, list) or not history:
         raise ValueError("先导规划需要含逐次尝试账本的配对归档。")
+    retry_limits = _retry_limits(archive)
+    specialist_limit = max(n for role, n in retry_limits.items() if role != "general_reviewer")
     latest, durations = {}, defaultdict(float)
     for number, attempt in enumerate(history, 1):
         sid, tid = attempt["scenario"], attempt["trajectory"]
@@ -260,6 +368,10 @@ def _reconcile_attempts(archive):
                 or attempt["number"] != (previous["number"] + 1 if previous else 1)
                 or attempt["slots"] != usage["llm_calls"] or not 0 <= usage["retry_count"] <= attempt["slots"]):
             raise ValueError("归档的尝试编号、轨迹或请求数不一致。")
+        # Superseded attempts only retain counters. Every retry still needs an initial request.
+        retry_limit = retry_limits["general_reviewer"] if tid == "B0" else specialist_limit
+        if usage["retry_count"] > (attempt["slots"] - usage["retry_count"]) * retry_limit:
+            raise ValueError("归档尝试账本的重试数超出初始请求可用的上限。")
         for side in ("prompt", "completion"):
             covered = usage[f"{side}_usage_requests"]
             tokens = usage[f"known_{side}_tokens"]
@@ -278,7 +390,7 @@ def _reconcile_attempts(archive):
         if set(matrix["trajectories"]) != TRAJECTORY_SETTINGS.keys():
             raise ValueError("归档缺少独立轨迹或出现额外轨迹。")
         for tid, trace in matrix["trajectories"].items():
-            _verify_trace(trace, tid, archive, matrix)
+            _verify_trace(trace, tid, archive, matrix, retry_limits)
             attempt = latest.get((sid, tid))
             state = "completed" if trace["status"] == "completed" else "failed"
             if (not attempt or attempt["state"] != state or trace["status"] not in _STATUSES
@@ -401,6 +513,8 @@ def _protocol_gate(report, protocol_path, blockers, holdout_sizes):
 def build_pilot_plan(cohort: Path, archives: list[Path], *, planned_scenarios=(60, 100), repeats=1,
                      target_half_width=0.10, request_budget=None, annotations_path: Path | None = None,
                      protocol_path: Path | None = None, scope_manifest: Path | None = None,
+                     selection_path: Path | None = None, expected_selection_sha256: str | None = None,
+                     expected_run_binding_sha256: str | None = None,
                      review_tasks_path: Path | None = None, rater_csvs: list[Path] | None = None,
                      adjudication_csv: Path | None = None, expected_report_sha256: str | None = None) -> dict:
     """Recompute pilot resources and paired denominators. This report cannot unlock or execute a test run."""
@@ -409,7 +523,12 @@ def build_pilot_plan(cohort: Path, archives: list[Path], *, planned_scenarios=(6
     if not 0 < target_half_width < 1 or (request_budget is not None and
                                         (type(request_budget) is not int or request_budget < 0)):
         raise ValueError("目标半宽应在 0 与 1 之间，请求预算应为非负整数。")
+    if (selection_path is None) != (expected_selection_sha256 is None):
+        raise ValueError("--selection 与 --expected-selection-sha256 必须同时指定。")
+    if expected_run_binding_sha256 is not None and selection_path is None:
+        raise ValueError("核对运行前摘要须提供 --selection 和选样原件摘要。")
     scope = _development_index(cohort, scope_manifest)
+    selection = _dev_selection(selection_path, expected_selection_sha256, scope) if selection_path is not None else None
     refs, reference_sha = {}, None
     replay = None
     verify_originals = any(value is not None for value in (
@@ -431,6 +550,8 @@ def build_pilot_plan(cohort: Path, archives: list[Path], *, planned_scenarios=(6
                                       include_review_metadata=True)
         if refs.keys() - scope.dev.keys():
             raise ValueError("先导标注仅接受本次冻结开发集的材料。")
+        if selection and refs.keys() != selection.ids:
+            raise ValueError("开发参考必须完整且仅覆盖本轮选样截点。")
         reference_sha = hashlib.sha256(raw).hexdigest()
         if verify_originals:
             if any(ref["input_sha256"] != scope.dev[sid]["blind_material_sha256"] for sid, ref in refs.items()):
@@ -440,6 +561,8 @@ def build_pilot_plan(cohort: Path, archives: list[Path], *, planned_scenarios=(6
 
                 replay = verify_review_inputs(tasks_path=review_tasks_path, rater_csvs=rater_csvs,
                                               adjudication_csv=adjudication_csv, consensus_bytes=raw)
+            if selection and replay["tasks_sha256"] != selection.tasks_sha256:
+                raise ValueError("初标任务原件与开发选样清单中的任务摘要不符。")
     settings = None
     inputs, meters, traces, durations = [], [], [], []
     method_states = {mid: Counter() for mid in _METHODS}
@@ -448,6 +571,8 @@ def build_pilot_plan(cohort: Path, archives: list[Path], *, planned_scenarios=(6
     review_protocols = Counter()
     raters, adjudicators = set(), set()
     attempts = annotated = audited = prompts_checked = unconfirmed = 0
+    run_binding = None
+    selected_usage = None
     for path in archives:
         try:
             archive, entry = _read_archive(path, include_evidence_ablation=False)
@@ -455,12 +580,28 @@ def build_pilot_plan(cohort: Path, archives: list[Path], *, planned_scenarios=(6
             # Archive validation can name the offending case. The planner only reports the batch number.
             raise ValueError(f"第 {len(inputs) + 1} 份配对归档校验失败，请核对截点、划分和执行设置。") from None
         _verify_selection(entry["dataset"], archive["matrices"], scope)
+        if "dev_selection" in entry["dataset"]:
+            if selection is None or len(archives) != 1:
+                raise ValueError("预先绑定选样的开发归档须单独核对，并提供 --selection 和独立留存的摘要。")
+            rows = [row for sid, row in scope.dev.items() if sid in selection.ids]
+            run_binding = selection.run_binding(rows, archive["max_requests"])
+            if (entry["dataset"]["dev_selection"] != run_binding
+                    or entry["dataset"]["scenario_filter"] != [row["scenario_id"] for row in rows]):
+                raise ValueError("配对运行预先绑定的名单、顺序或请求限额与选样不一致。")
+        if expected_run_binding_sha256 is not None and (
+                not run_binding or not isinstance(expected_run_binding_sha256, str)
+                or digest(run_binding) != expected_run_binding_sha256.lower()):
+            raise ValueError("开发配对归档与独立留存的运行前摘要不符。")
+        if selection and not archive["matrices"].keys() <= selection.ids:
+            raise ValueError("先导归档含有本轮开发选样范围以外的截点。")
         if seen.intersection(archive["matrices"]):
             raise ValueError("先导归档含有重复截点。")
         if settings is not None and settings != _merge_settings(entry):
             raise ValueError("先导归档的模型、提示词、执行条件或重复序号不一致。")
         settings = _merge_settings(entry)
         meter, elapsed, count = _reconcile_attempts(archive)
+        if run_binding:
+            _, selected_usage = project_run(archive)
         unconfirmed += sum(attempt["unconfirmed"] for attempt in archive["attempt_history"])
         meters.append(meter)
         attempts += count
@@ -508,6 +649,8 @@ def build_pilot_plan(cohort: Path, archives: list[Path], *, planned_scenarios=(6
                     a3_hits=len(required.intersection(a3["selected_agents"])),
                 ))
 
+    if selection and seen != selection.ids:
+        raise ValueError("先导归档未覆盖本轮开发选样的全部截点。")
     cumulative = aggregate_usage_meters(meters)
     cumulative["wall_clock_ms"] = round(sum(m["wall_clock_ms"] for m in meters), 2)
     latest = aggregate_usage_meters(traces)
@@ -532,6 +675,8 @@ def build_pilot_plan(cohort: Path, archives: list[Path], *, planned_scenarios=(6
         blockers.append("independent_dev_references_incomplete")
     elif replay is None:
         blockers.append("review_originals_not_replayed")
+    elif selection and not replay.get("agreement_report_sha256"):
+        blockers.append("selection_review_report_not_verified")
     if review_protocols.total() != annotated:
         blockers.append("reference_consensus_unverified")
     if len(review_protocols) > 1:
@@ -580,6 +725,10 @@ def build_pilot_plan(cohort: Path, archives: list[Path], *, planned_scenarios=(6
         },
         "request_budget": request_budget, "projections": projections,
     }
+    if selection:
+        report["dev_selection"] = run_binding or selection.binding
+    if selected_usage is not None:
+        report["execution_by_cell"] = selected_usage["execution_by_cell"]
     if annotations_path is not None:
         analysis["implementation_sha256"] = {
             path.name: hashlib.sha256(path.read_bytes()).hexdigest()

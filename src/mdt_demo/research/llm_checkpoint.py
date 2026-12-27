@@ -18,6 +18,7 @@ from .experiments import _atomic_write_text, digest, encoded
 TRAJECTORIES = tuple(llm_benchmark.TRAJECTORY_SETTINGS)
 CHECKPOINT = "llm_checkpoint.sqlite3"
 RESULTS = "llm_paired_results.json"
+STATUS = "llm_batch_status.json"
 
 
 class BatchPaused(engine.WorkflowCancelled):
@@ -41,6 +42,10 @@ def build_plan(dataset, planned, model, repeat_index, script_path):
     source_files = [Path(mod.__file__) for mod in (
         acrin_timing, engine, llm_benchmark, provider, provider_config, role_models, schemas, temporal_audit,
     )] + [Path(__file__), script_path]
+    if "dev_selection" in dataset:
+        from . import pilot_budget, pilot_planning, pilot_run_audit
+
+        source_files.extend(Path(mod.__file__) for mod in (pilot_budget, pilot_planning, pilot_run_audit))
     try:
         commit = subprocess.run(
             ["git", "-C", str(script_path.parent), "rev-parse", "HEAD"], capture_output=True,
@@ -73,6 +78,65 @@ def build_plan(dataset, planned, model, repeat_index, script_path):
     }, snapshots
 
 
+def _selection_usage(db, directory, plan):
+    """Reconcile durable reservations before DNS and again under the writer lock."""
+    try:
+        (reserved,), = db.execute("SELECT reserved FROM selection_budget")
+        (used,), = db.execute("SELECT count(*) FROM requests")
+        limit = plan["dataset"]["dev_selection"]["request_limit"]
+        if type(reserved) is not int or used != reserved or used > limit:
+            raise ValueError
+        attributed = 0
+        for raw, slots, confirmed, retries in db.execute("""
+                SELECT a.meter, count(r.id), count(r.ended),
+                       coalesce(sum(CASE WHEN r.ended IS NOT NULL THEN r.retry END), 0)
+                FROM attempts a LEFT JOIN requests r ON r.attempt=a.id GROUP BY a.id"""):
+            # A process may die between reservation and receipt. The missing
+            # receipt cannot count towards the meter, but still costs a slot.
+            attributed += slots
+            meter = json.loads(raw) if raw is not None else {"llm_calls": 0, "retry_count": 0}
+            if (slots - confirmed > 1 or type(meter["llm_calls"]) is not int
+                    or type(meter["retry_count"]) is not int
+                    or meter["llm_calls"] != confirmed or meter["retry_count"] != retries):
+                raise ValueError
+        if attributed != reserved:
+            raise ValueError
+        status_path = directory / STATUS
+        if status_path.is_symlink():
+            raise ValueError
+        if status_path.exists():
+            # A stale status can lag behind the committed rows after a crash.
+            status = json.loads(status_path.read_bytes())
+            count = status["request_slots_reserved"]
+            if (status["plan_sha256"] != digest(plan) or status["max_requests"] != limit
+                    or type(count) is not int or not 0 <= count <= reserved):
+                raise ValueError
+        return reserved
+    except (sqlite3.Error, OSError, TypeError, ValueError, KeyError):
+        raise ValueError("开发选样检查点的请求账本不一致，无法续跑。") from None
+
+
+def check_selection_checkpoint(directory: Path, binding: dict, resume: bool):
+    """Reject a mismatched draw or cap before DNS. The writer rechecks under lock."""
+    path = directory / CHECKPOINT
+    if path.is_symlink() or (directory / ".llm_batch_lock.sqlite3").is_symlink():
+        raise ValueError("选样批次不接受检查点链接。")
+    if not resume:
+        if path.exists() or (directory / RESULTS).exists() or (directory / STATUS).exists():
+            raise ValueError("已有配对批次，请核对原始记录。")
+        return
+    try:
+        with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=0)) as db:
+            db.execute("BEGIN")
+            (plan, budget), = db.execute("SELECT plan, budget FROM manifest")
+            previous = json.loads(plan)
+            if digest(previous["dataset"]["dev_selection"]) != digest(binding) or budget != binding["request_limit"]:
+                raise ValueError
+            _selection_usage(db, directory, previous)
+    except (sqlite3.Error, TypeError, ValueError, KeyError):
+        raise ValueError("无法按本轮开发选样和累计限额恢复检查点。") from None
+
+
 @contextmanager
 def open_checkpoint(directory, plan, resume, max_requests):
     # A separate SQLite writer lock covers the network call without holding a
@@ -99,6 +163,9 @@ def open_checkpoint(directory, plan, resume, max_requests):
                 CREATE TABLE IF NOT EXISTS matrices (scenario TEXT PRIMARY KEY, matrix TEXT NOT NULL);
             """)
             previous = db.execute("SELECT plan, budget FROM manifest").fetchone()
+            binding = plan.get("dataset", {}).get("dev_selection")
+            if binding and (max_requests != binding["request_limit"] or (previous and previous["budget"] != max_requests)):
+                raise ValueError("不能更改选样批次的累计请求限额。")
             if previous:
                 if encoded(plan) != previous["plan"]:
                     raise ValueError("输入、模型、提示词、实现或重复编号与检查点不一致。请使用新的输出目录。")
@@ -106,7 +173,8 @@ def open_checkpoint(directory, plan, resume, max_requests):
                     raise ValueError("输出目录已有批次；续跑请显式使用 --resume。")
             if previous is None and resume:
                 raise ValueError("该检查点没有可恢复的计划。")
-            used = db.execute("SELECT count(*) FROM requests").fetchone()[0]
+            used = (_selection_usage(db, directory, plan) if binding and previous
+                    else db.execute("SELECT count(*) FROM requests").fetchone()[0])
             if max_requests is None:
                 per_scenario = default_request_limit_per_scenario(plan)
                 budget = previous["budget"] if previous else per_scenario * len(plan["scenarios"])
@@ -119,6 +187,11 @@ def open_checkpoint(directory, plan, resume, max_requests):
                     db.execute("UPDATE manifest SET budget=?", (budget,))
                 else:
                     db.execute("INSERT INTO manifest VALUES (?, ?)", (encoded(plan), budget))
+                    if binding:
+                        if used or (directory / STATUS).exists():
+                            raise ValueError("已有选样批次记录，无法重新初始化额度。")
+                        db.execute("CREATE TABLE selection_budget (reserved INTEGER NOT NULL)")
+                        db.execute("INSERT INTO selection_budget VALUES (0)")
                 db.execute("UPDATE attempts SET state='interrupted', ended=?, error='process_interrupted' "
                            "WHERE state='running'", (_now(),))
             yield db, budget
@@ -138,6 +211,14 @@ class TrajectoryCheckpoint:
         if self.used >= self.budget:
             raise BatchPaused("request_budget")
         with self.db:
+            if self.plan.get("dataset", {}).get("dev_selection"):
+                # Keep an independent high-water mark even when a process dies
+                # before a receipt or status file can record the reservation.
+                changed = self.db.execute(
+                    "UPDATE selection_budget SET reserved=reserved+1 WHERE reserved=?", (self.used,)
+                ).rowcount
+                if changed != 1:
+                    raise BatchPaused("request_ledger")
             self.request_id = self.db.execute(
                 "INSERT INTO requests (attempt, retry, started) VALUES (?, ?, ?)",
                 (self.attempt_id, int(retry > 0), _now()),
@@ -219,7 +300,7 @@ class TrajectoryCheckpoint:
             "trajectories": self.counts(), "max_requests": self.budget,
             "request_slots_reserved": self.used, "attempts_this_invocation": self.executed,
         }
-        _atomic_write_text(self.directory / "llm_batch_status.json", json.dumps(payload, indent=2) + "\n")
+        _atomic_write_text(self.directory / STATUS, json.dumps(payload, indent=2) + "\n")
 
     def save_matrix(self, sid, matrix):
         with self.db:

@@ -183,6 +183,8 @@ V0.3 已实现服务端 OpenAI 兼容 Chat Completions 适配器。证据口径�
 
 `scripts/run_llm_benchmark.py` 使用进程环境变量或显式指定的 `--env-file`，与工作台保存的模型连接分开。服务须为公开 HTTPS 地址，禁止重定向。未配置模型时会报错。旧版 CLI 的 `--mode llm` 仍未实现。
 
+- G05 新选样使用 [开发抽样与交接](docs/G05开发抽样与交接.md#配对实验前的离线核对) 中的 `--mode paired --check-selection` 离线核对完整开发名单、来源、分格与累计请求上限。此步骤无需密钥，不写检查点。执行和恢复已获批的选样批次时须使用相同的独立名单摘要及累计限额。
+- 按获批限额重新预检后，独立保存 `run_binding_sha256`。运行、续跑、规划和独立复核时可用 `--expected-run-binding-sha256` 比对。限额为 0 的预检摘要不能用于正限额批次。
 - 历史先导开发集可选 `--mode paired --frozen-cohort data/acrin_6668/cohort_v1 --cohort-input data/raw/external/acrin_6668_enrollment_13_42.json --split-filter dev`。补齐模型参数并指定新目录后会发起真实请求。用 `--scenario-id` 明确选择登记已可见的开发截点。未限定时会检查整个所选划分，任一 ACRIN 截点看不到入组登记或来源核验失败，整批会在发起请求前退出。用 `--max-requests` 限定整个批次的 HTTP 尝试数，包括重试和续跑前的消耗。
 - `paired` 默认每次最多输出 2,000 token，`preflight` 与 `smoke` 默认 800。传输异常、限流及 5xx 的重试次数由 `--transport-retries` 控制，范围 1–4，默认 1。结构校验最多重试一次，所有尝试共用单次调用上限。可选 `--public-dns` 用于 HTTPS DoH 解析和公网 IP 轮转。
 - 默认按 B0、B1、B3、A1、A3、A4 顺序执行。B2 和 B3 读取同一轨迹，成本只计一次。`--interleave --interleave-seed 2026` 根据病例、版本、截点与重复序号确定顺序。`--rule-hints off` 隐去模型输入中的必需字段、必需证据编号和缺件提示，保留流程安全门控。
@@ -196,11 +198,12 @@ V0.3 已实现服务端 OpenAI 兼容 Chat Completions 适配器。证据口径�
 
 从 GitHub 新检出项目时，可先按[干净环境复算说明](docs/reproduce.md)取得公开原表，复核三组开发基线。文档中的 `outputs/` 路径指向组织者本地归档。已有独立复算包 `outputs/acrin_dev_availability_v1/ACRIN-G02-G05-offline.zip` 时，可按包内 README 核对文件并执行带 `--from-raw` 的命令。历史角色输入仍须在有四版调用归档的完整工作区核验。
 
-只有两份官方 ACRIN 临床 ZIP 时，可按 [G02 资料时点核验](docs/G02资料时点核验.md)独立重建开发范围、日期间隔和校准任务指纹。以下命令只输出汇总 JSON。第二条复算[开发先导分层与预算](docs/G05开发先导分层与预算.md)，不抽样、不连接模型。
+只有两份官方 ACRIN 临床 ZIP 时，可按 [G02 资料时点核验](docs/G02资料时点核验.md)独立重建开发范围、日期间隔和校准任务指纹。以下命令只输出汇总 JSON。第二条复算[开发先导分层与预算](docs/G05开发先导分层与预算.md)，第三条预览 28 族等概率方案。三条命令均不抽样、不连接模型。
 
 ```sh
 .venv/bin/python -I -B scripts/audit_acrin_sources.py --from-raw data/raw/external
 .venv/bin/python -I -B scripts/plan_acrin_dev_coverage.py --from-raw data/raw/external
+.venv/bin/python -I -B scripts/prepare_acrin_pilot.py plan --from-raw data/raw/external --families 28 --assignment equal-family
 ```
 
 以下命令从仓库根目录执行，依赖本机已有的冻结包和开发集归档，无需密钥。第一条核验本地发布清单和九文件复现包。带 `--inventory` 时还会检查[历史发布基线](docs/repro_inventory.json)中的目录缺失及清单指纹变化。仅核对本机已有材料时可省略该参数。第二条生成 [G05 先导报告](docs/G05先导复核.md)及同目录的 `pilot_plan.json`。
@@ -254,7 +257,7 @@ calibration=outputs/experiments/acrin_unseen_dev_deepseek_calibration_v1/llm_pai
 
 每个 `--llm-archive` 指定一个批次。截点必须互不重叠，划分和实验条件须一致。默认导出 `scores.csv`、`error_analysis.csv`、`ablation_table.tex`、`statistics_summary.json`。加 `--full-repro-pack` 后另存数据集清单、截点清单、运行索引、实验配置和 `reproduce.md`。可选的 `--include-evidence-ablation` 用于有首轮候选记录的开发集，旧归档缺少记录时 A5 无法评估。
 
-复核人拿到已绑定计划的九文件包后，可按 [G05 单文件复算指南](docs/G05单文件复算.md)核对七种方法和配对统计。只需要 Python 3.11 及以上版本、读取器和独立留存的 `reproduce.md` 摘要。原始病例、盲标原件和模型凭据由组织者保管。
+复核人拿到已绑定计划的九文件包后，可按 [G05 单文件复算指南](docs/G05单文件复算.md)核对七种方法和配对统计。使用 Python 3.11 及以上版本、读取器和独立留存的 `reproduce.md` 摘要。已绑定选样的批次还可用名单和运行前摘要复核逐次账本、剩余请求额度及各格的执行情况。原始病例、盲标原件和模型凭据由组织者保管。
 
 单批次诊断用 `scripts/diagnose_llm_archive.py --archive <llm_paired_results.json>`。TCIA 和 TCGA-LUAD 的开发集 Mock 复算见[验收记录](docs/验收记录.md#论文陈述与证据索引)。[ACRIN 原表复建说明](data/acrin_6668/README.md#2026-11-25-冻结的先导研究队列)
 

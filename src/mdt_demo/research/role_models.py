@@ -61,22 +61,36 @@ def _canonical_fields(values: dict) -> dict:
     return {_ALIASES.get(key, key): value for key, value in values.items()}
 
 
-def load_role_configs(path: Path, *, defaults: dict, environ: Mapping[str, str | None]
-                      ) -> tuple[dict[str, RoleModel], list[dict]]:
-    """Validate all five resolved roles locally. Diagnostics contain only recognized fields."""
+def _role_overrides(path: Path):
     try:
         overrides = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=_unique_keys)
     except (OSError, UnicodeError, json.JSONDecodeError):
         raise ValueError("无法读取角色配置 JSON。") from None
     if not isinstance(overrides, dict) or set(overrides) - set(BENCHMARK_ROLES):
         raise ValueError("角色配置包含未知角色或顶层格式无效。")
+    for role, data in overrides.items():
+        if not isinstance(data, dict) or set(data) - _OVERRIDE_FIELDS:
+            raise ValueError(f"{role} 只能提供允许的角色配置字段，密钥请通过 api_key_env 指定。")
+    return overrides
+
+
+def check_role_retries(path: Path, expected: int):
+    """Inspect only the retry policy, without resolving credentials or constructing providers."""
+    for values in _role_overrides(path).values():
+        retries = values.get("transport_retries", expected)
+        if type(retries) is not int or retries != expected:
+            raise ValueError("角色重试次数与选样方案不一致。")
+
+
+def load_role_configs(path: Path, *, defaults: dict, environ: Mapping[str, str | None]
+                      ) -> tuple[dict[str, RoleModel], list[dict]]:
+    """Validate all five resolved roles locally. Diagnostics contain only recognized fields."""
+    overrides = _role_overrides(path)
     base = _canonical_fields({key: value for key, value in defaults.items() if key in _OVERRIDE_FIELDS})
     configs = {}
     issues = []
     for role in BENCHMARK_ROLES:
         data = overrides.get(role, {})
-        if not isinstance(data, dict) or set(data) - _OVERRIDE_FIELDS:
-            raise ValueError(f"{role} 只能提供允许的角色配置字段，密钥请通过 api_key_env 指定。")
         values = {**base, **_canonical_fields(data)}
         role_issues = []
         env_name = values.get("api_key_env")

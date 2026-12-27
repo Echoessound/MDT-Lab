@@ -25,14 +25,19 @@ BANDS = ("1-3", "4-8", "9+")
 SIZES = (20, 24, 28, 36)
 
 
+def history_band(length):
+    if type(length) is not int or length < 1:
+        raise ValueError("可见事件数须为正整数。")
+    return BANDS[(length > 3) + (length > 8)]
+
+
 def _cells(pool):
     counts = Counter()
     families = {cell: set() for cell in product(TRIGGERS, BANDS)}
     for family, kind, length in pool:
-        if (kind not in TRIGGERS or type(length) is not int or length < 1
-                or not isinstance(family, str) or not family.strip()):
+        if kind not in TRIGGERS or not isinstance(family, str) or not family.strip():
             raise ValueError("病史分层需要已核验的病例族、触发类型和可见事件数。")
-        cell = kind, BANDS[(length > 3) + (length > 8)]
+        cell = kind, history_band(length)
         families[cell].add(family)
         counts[cell] += 1
     table = {kind: {band: {"scenarios": counts[kind, band], "families": len(families[kind, band])}
@@ -98,6 +103,10 @@ def _compare(families, quota):
 
 def plan(*, transport_retries=1, repeats=1, raw_dir=None):
     audit, pool = sources._verified_development() if raw_dir is None else sources._verified_development(raw_dir)
+    return coverage_report(audit, pool, transport_retries=transport_retries, repeats=repeats)
+
+
+def coverage_report(audit, pool, *, transport_retries=1, repeats=1):
     checked = audit["cutoffs"]["capacity"]["visible_without_notice"]["exclude_reversed_families"]
     table, families = _cells(pool)
     if (len(pool) != checked["scenarios"] or len({item[0] for item in pool}) != checked["families"]

@@ -23,6 +23,7 @@ def test_bound_pack_records_the_reader_and_the_external_digest_command(pack):
     paths = [
         "scripts/replay_pilot_pack.py", "scripts/verify_repro_integrity.py", "scripts/pilot_table_checks.py",
         "scripts/build_pilot_reader.py", "src/mdt_demo/research/pilot_endpoints.py",
+        "src/mdt_demo/research/pilot_run_audit.py",
     ]
     for path in paths:
         assert implementation[path] == _sha(Path(path))
@@ -42,6 +43,7 @@ def test_reader_contains_only_review_code(tmp_path):
             "__main__.py", "scripts/__init__.py", "scripts/replay_pilot_pack.py",
             "scripts/verify_repro_integrity.py", "scripts/pilot_table_checks.py",
             "mdt_demo/__init__.py", "mdt_demo/research/__init__.py", "mdt_demo/research/pilot_endpoints.py",
+            "mdt_demo/research/pilot_run_audit.py",
         }
     target = tmp_path / "standalone" / "reader.pyz"
     assert publish_reader(target) == _sha(target)

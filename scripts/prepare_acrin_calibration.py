@@ -128,11 +128,18 @@ def _packet(label, tasks, task_bytes, guide, blank):
     ]]
     if rows != expected or hashlib.sha256(blank).hexdigest() != BLANK_SHA256:
         raise ValueError("须使用同批、未填报的原始校准表。")
+    return _review_zip(label, TASKS, task_bytes, guide, blank)
+
+
+def _review_zip(label, task_name, task_bytes, guide, blank):
+    """Package one reviewer's checked materials, with no organizer artifacts."""
     output = io.BytesIO()
     with ZipFile(output, "w") as archive:
-        for name, data in (("独立评阅说明.md", guide), (TASKS, task_bytes), (f"annotator_{label}_blank.csv", blank)):
+        for name, data in (("独立评阅说明.md", guide), (task_name, task_bytes), (f"annotator_{label}_blank.csv", blank)):
             # Stored entries and fixed timestamps make a rerun independent of zlib and wall time.
-            archive.writestr(ZipInfo(name), data)
+            info = ZipInfo(name)
+            info.create_system = 3  # Keep the original POSIX header on every platform.
+            archive.writestr(info, data)
     return output.getvalue()
 
 

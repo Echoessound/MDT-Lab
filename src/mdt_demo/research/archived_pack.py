@@ -18,6 +18,7 @@ from .blind_review import material_from_frozen
 from .cohort_split import scenario_manifest_lines
 from .engine import SAFE_ERRORS, freeze_context
 from .experiments import digest, export_paper_artifacts
+from .pilot_run_audit import check_binding
 from .publication import publish_files
 from .temporal_audit import AUDIT_VERSION, audit_frozen_snapshot
 
@@ -55,7 +56,7 @@ def _implementation(*, pilot=False):
         "archived_pack", "archived_scoring", "publication", "blind_review", "cohort_freeze", "cohort_split",
         "engine", "evaluation", "experiments", "schemas", "temporal_audit", "llm_benchmark",
         "datasets", "canonical_rules", "seeds", "consensus_metrics", "workflow_designer",
-        "provider", "provider_config", "role_models", "pilot_planning", "pilot_endpoints",
+        "provider", "provider_config", "role_models", "pilot_planning", "pilot_endpoints", "pilot_run_audit",
     )]
     paths.append(research.parent / "schemas.py")
     scripts = ["build_repro_pack.py"]
@@ -160,6 +161,10 @@ python3 -I -B -S ../g05-reader.pyz --pack . --expected-reproduce-sha256 "${saved
 
 复算检查七种方法的主要指标、逐例误差与分层配对结果。模型输入、冲突证据、参考原件和人员独立性仍需单独核实。请勿执行未经核对的包内命令。
 """
+        if "dev_selection" in archive_entries[0]["dataset"]:
+            detached += """
+本包绑定了开发选样。请在上面的复算命令后追加 `--expected-selection-sha256 "$SELECTION_SHA" --expected-run-binding-sha256 "$RUN_BINDING_SHA"`，分别使用抽样及运行前独立留存的摘要。核对累计登记请求量、未确认数与保留轨迹用量。缺少回执时不能推算实际费用。
+"""
     return f"""# MDT Lab 归档评分复现包
 
 请使用 experiment_config.json 中记录的 Python、Pydantic 和评分实现，从项目根目录运行。输入归档按命令中的顺序列出。复算使用归档轨迹与独立参考标注，模型调用费用为零。
@@ -182,9 +187,15 @@ cd recomputed-archive-pack
 
 def export_full_archive_pack(output_dir, scores, provenance, *, cases, matrices, archive_paths,
                              archive_entries, annotations_path, frozen_cohort, cohort_inputs,
-                             include_evidence_ablation, pilot_plan_path=None) -> dict[str, Path]:
+                             include_evidence_ablation, pilot_plan_path=None, selected_records=None) -> dict[str, Path]:
     """Generate all files in staging before publishing any part of the validated export."""
     dataset, scenarios, runs = _scenario_records(scores, matrices, cases, archive_entries)
+    if selected_records is not None:
+        entry, = archive_entries
+        by_id = {s["scenario_id"]: s for s in scenarios}
+        check_binding(entry, [by_id[sid] for sid in entry["dataset"]["scenario_filter"]])
+        for run in runs:
+            run.update(selected_records[run["scenario_id"]])
     commit, implementation = _implementation(pilot=pilot_plan_path is not None)
     try:
         epoch = int(os.environ.get("SOURCE_DATE_EPOCH", max(p.stat().st_mtime for p in [*archive_paths, annotations_path])))
