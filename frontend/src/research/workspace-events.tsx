@@ -35,19 +35,19 @@ export function WorkspaceEvents({ events, trigger, isPinned = true, onTrigger, o
   return <section className="panel workspace-event-panel" aria-label="病程事件">
     <div className="workspace-section-heading">
       <div>
-        <h2>病程事件时间线</h2>
+        <h2>就诊与检查记录</h2>
         <span className="workspace-meta">
-          共 {events.length} 条 · {isPinned ? `纳入 ${includedCount}${excludedCount > 0 ? ` · 屏蔽 ${excludedCount}` : ''}` : '全病程'}
+          共 {events.length} 条 · {isPinned ? `当前纳入 ${includedCount} 条${excludedCount > 0 ? ` · 隐藏之后 ${excludedCount} 条` : ''}` : '全部显示'}
         </span>
       </div>
       <button
         type="button"
         className="workspace-tool"
         onClick={() => setChronological(v => !v)}
-        title="切换病程时间排序方式"
+        title="切换时间排序方式"
       >
         <Icon name="clock" size={14} />
-        {chronological ? '时间正序 ↑' : '时间倒序 ↓'}
+        {chronological ? '按时间从早到晚 ↑' : '按时间从晚到早 ↓'}
       </button>
     </div>
     <div className="workspace-toolbar">
@@ -55,7 +55,7 @@ export function WorkspaceEvents({ events, trigger, isPinned = true, onTrigger, o
         <span className="sr-only">查找病程事件</span>
         <input
           type="search"
-          placeholder="搜索事件标题、编号、日期、临床指标或来源"
+          placeholder="搜索就诊标题、日期、检查指标或资料来源…"
           value={keyword}
           onChange={e => { setKeyword(e.target.value); setPage(1); }}
         />

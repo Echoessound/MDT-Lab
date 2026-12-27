@@ -12,8 +12,8 @@ import { modeNameZh } from './zh-dict';
 import './agent-console.css';
 
 const monitorTabs = [
-  { key: 'graph', label: '协同拓扑与意见' },
-  { key: 'audit', label: '实时执行审计' },
+  { key: 'graph', label: '会诊流程与意见' },
+  { key: 'audit', label: '过程日志' },
 ] as const;
 
 export function AgentHubPage() {
@@ -33,29 +33,29 @@ export function AgentHubPage() {
   return <div className="page-enter research-page agent-console">
     <header className="page-heading">
       <div>
-        <h1>多智能体协同</h1>
-        <p>实时监视审阅进度、定向协商与安全门控</p>
+        <h1>会诊看板</h1>
+        <p>直观查看各科室讨论进度、意见分歧与安全提示</p>
       </div>
       <div className="button-group">
-        <Link className="button secondary" to="/research/orchestration"><Icon name="route" size={15} />DAG 编排</Link>
-        <Link className="button secondary" to="/settings/models"><Icon name="settings" size={15} />模型设置</Link>
+        <Link className="button secondary" to="/research/orchestration"><Icon name="route" size={15} />自定义流程</Link>
+        <Link className="button secondary" to="/settings/models"><Icon name="settings" size={15} />模型配置</Link>
         <Link className="button primary" to="/">病例库 <Icon name="arrow" size={15} /></Link>
       </div>
     </header>
     {runs.isPending ? <Loading /> : runs.isError ? <ErrorState error={runs.error} retry={() => void runs.refetch()} /> :
       runs.data.length || selected ? <>
         <div className="agent-run-selector">
-          <label htmlFor="monitored-run">当前监视任务</label>
+          <label htmlFor="monitored-run">当前查看记录</label>
           <select id="monitored-run" value={selected ?? initialRun?.run_id} onChange={event => selectRun(event.target.value)}>
-            {selected && !runs.data.some(run => run.run_id === selected) && <option value={selected}>运行 #{shortId(selected)}</option>}
+            {selected && !runs.data.some(run => run.run_id === selected) && <option value={selected}>记录 #{shortId(selected)}</option>}
             {runs.data.map(run => <option key={run.run_id} value={run.run_id}>{dateTime(run.created_at)} · {run.case_id} (v{run.case_version}) · #{shortId(run.run_id)} · {modeNameZh(run.mode)}</option>)}
           </select>
-          <Link to="/research/runs" className="text-link">全部运行历史 <Icon name="arrow" size={13} /></Link>
+          <Link to="/research/runs" className="text-link">全部审阅记录 <Icon name="arrow" size={13} /></Link>
         </div>
         {(selected || initialRun) && <RunMonitor key={selected ?? initialRun!.run_id} id={selected ?? initialRun!.run_id} onSelectRun={selectRun} />}
       </> : <section className="panel console-blank">
-        <h2>暂无活动或历史协同运行</h2><p>请在病例工作台中选择病程触发截点并启动 MDT 协同运行，此处将实时呈现四专科协同拓扑。</p>
-        <Link className="button primary" to="/">前往病例工作台</Link>
+        <h2>暂无会诊分析记录</h2><p>请先到「病例库」打开任意病例并选好时间点发起会诊，这里就会显示各科室的讨论过程。</p>
+        <Link className="button primary" to="/">去病例库开始</Link>
       </section>}
   </div>;
 }
@@ -106,31 +106,31 @@ function RunMonitor({ id, onSelectRun }: { id: string; onSelectRun: (runId: stri
         <div className="monitor-actions">
           {isDone ? (
             <button type="button" className="button secondary" disabled={rerun.isPending} onClick={() => rerun.mutate()}>
-              <Icon name="refresh" size={14} />{rerun.isPending ? '正在重跑…' : '重新运行'}
+              <Icon name="refresh" size={14} />{rerun.isPending ? '正在重跑…' : '重新分析'}
             </button>
           ) : (
             <button type="button" className="button secondary" disabled={stop.isPending || run.cancel_requested || run.report_ready} onClick={() => stop.mutate()}>
-              <Icon name="stop" size={14} />{run.cancel_requested ? '正在停止…' : '停止运行'}
+              <Icon name="stop" size={14} />{run.cancel_requested ? '正在停止…' : '停止分析'}
             </button>
           )}
-          <Link className="button secondary" to={`/research/runs/${run.run_id}`}>运行详情 <Icon name="arrow" size={13} /></Link>
-          {run.report_ready && <Link className="button primary" to={`/research/runs/${run.run_id}/report`}><Icon name="file" size={14} />查看评议报告</Link>}
+          <Link className="button secondary" to={`/research/runs/${run.run_id}`}>查看详情 <Icon name="arrow" size={13} /></Link>
+          {run.report_ready && <Link className="button primary" to={`/research/runs/${run.run_id}/report`}><Icon name="file" size={14} />会诊报告</Link>}
         </div>
       </div>
       <dl className="monitor-metrics">
-        <div><dt>锁定触发截点</dt><dd><code>{run.trigger_event_id}</code></dd></div>
-        <div><dt>当前执行阶段</dt><dd>{stageNames[run.stage] ?? run.stage}</dd></div>
-        <div><dt>参与专科</dt><dd>{run.routing ? run.routing.selected_agents.map(r => roleNames[r]).join('、') : '待调度'}</dd></div>
+        <div><dt>选定时间点</dt><dd><code>{run.trigger_event_id}</code></dd></div>
+        <div><dt>当前阶段</dt><dd>{stageNames[run.stage] ?? run.stage}</dd></div>
+        <div><dt>参与科室</dt><dd>{run.routing ? run.routing.selected_agents.map(r => roleNames[r]).join('、') : '待分配'}</dd></div>
         <div><dt>最后更新时间</dt><dd><time dateTime={run.updated_at}>{dateTime(run.updated_at)}</time></dd></div>
       </dl>
       <RunProgressStrip run={run} />
     </section>
     <InlineError error={query.error || stop.error || rerun.error} />
     <WorkspaceViews
-      label="监视内容切换"
+      label="看板视图切换"
       tabs={[
-        { key: 'graph', label: '协同拓扑与意见' },
-        { key: 'audit', label: '实时执行审计', badge: run.last_seq },
+        { key: 'graph', label: '会诊流程与意见' },
+        { key: 'audit', label: '过程日志', badge: run.last_seq },
       ]}
       value={activeTab}
       onChange={setTab}

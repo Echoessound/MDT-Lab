@@ -15,16 +15,16 @@ import type { Evidence, Report } from './schemas';
 import { conflictDimensionLabel, errorCodeLabel, modeNameZh, routingModeNameZh } from './zh-dict';
 
 const runViews = [
-  { key: 'collaboration', label: '协作拓扑视图' },
-  { key: 'input', label: '冻结输入与影像' },
-  { key: 'audit', label: '实时审计与指标' },
+  { key: 'collaboration', label: '会诊流程图' },
+  { key: 'input', label: '当时可见资料' },
+  { key: 'audit', label: '运行日志与耗时' },
 ] as const;
 
 const reportViews = [
-  { key: 'summary', label: '审阅结论与门控' },
-  { key: 'opinions', label: '各专科意见演进' },
-  { key: 'ablation', label: '基线与消融对照' },
-  { key: 'input', label: '冻结证据与来源' },
+  { key: 'summary', label: '会诊结论与依据' },
+  { key: 'opinions', label: '各科室意见' },
+  { key: 'ablation', label: '方案对比' },
+  { key: 'input', label: '引用资料明细' },
 ] as const;
 
 export function ResearchRunPage() {
@@ -82,17 +82,17 @@ function RunWorkspace({ id }: { id: string }) {
   const isDone = terminal(run.status);
 
   return <div className="page-enter research-page workspace-page">
-    <Link className="back-link" to={`/research/runs${historySearch}`}><Icon name="back" size={14} />返回运行记录</Link>
+    <Link className="back-link" to={`/research/runs${historySearch}`}><Icon name="back" size={14} />返回审阅记录</Link>
     <header className="workspace-heading">
       <div>
-        <div className="workspace-title-line"><h1>协同运行 #{shortId(id)}</h1><Status status={run.status} /></div>
+        <div className="workspace-title-line"><h1>会诊记录 #{shortId(id)}</h1><Status status={run.status} /></div>
         <p>
           关联病例 <Link className="text-link" to={`/research/cases/${encodeURIComponent(run.case_id)}?${caseParams}`}>{run.case_id} · v{run.case_version}</Link> · {modeNameZh(run.mode)}（{routingModeNameZh(run.routing_mode)}） · {dateTime(run.created_at)}
         </p>
       </div>
       <div className="button-group">
         <Link className="button secondary" to={`/research/agents?run=${encodeURIComponent(id)}`}>
-          <Icon name="network" size={15} />协同中心监视
+          <Icon name="network" size={15} />查看会诊看板
         </Link>
         {isDone ? (
           <>
@@ -101,20 +101,20 @@ function RunWorkspace({ id }: { id: string }) {
               className="button secondary"
               disabled={contrastRun.isPending}
               onClick={() => contrastRun.mutate()}
-              title="切换路由模式对比运行"
+              title="切换科室分配方式再跑一次做对照"
             >
               <Icon name="route" size={15} />
-              {contrastRun.isPending ? '创建中…' : `${run.routing_mode === 'event' ? '固定全员' : '事件路由'}对照`}
+              {contrastRun.isPending ? '创建中…' : `改用${run.routing_mode === 'event' ? '全部四科室' : '按事件自动选科'}再跑一次`}
             </button>
             <button
               type="button"
               className="button secondary"
               disabled={rerun.isPending}
               onClick={() => rerun.mutate()}
-              title="同配置重跑"
+              title="按相同设置重跑一次"
             >
               <Icon name="refresh" size={15} />
-              {rerun.isPending ? '创建中…' : '重跑'}
+              {rerun.isPending ? '创建中…' : '重新分析'}
             </button>
           </>
         ) : (
@@ -125,32 +125,32 @@ function RunWorkspace({ id }: { id: string }) {
             onClick={() => stop.mutate()}
           >
             <Icon name="stop" size={15} />
-            {run.cancel_requested ? '正在安全停止…' : '停止运行'}
+            {run.cancel_requested ? '正在安全停止…' : '停止分析'}
           </button>
         )}
         {run.report_ready && (
           <Link className="button primary" state={{ historySearch, runSearch: location.search }} to={`/research/runs/${encodeURIComponent(id)}/report`}>
-            <Icon name="file" size={15} />查看评议报告
+            <Icon name="file" size={15} />查看会诊报告
           </Link>
         )}
       </div>
     </header>
     <InlineError error={stop.error || rerun.error || contrastRun.error} />
-    {run.error && <p className="notice danger"><Icon name="alert" size={16} /><span>运行异常终止 · {errorCodeLabel(run.error)}</span></p>}
-    {run.status === 'cancelled' && <p className="notice neutral" role="status"><Icon name="stop" size={16} /><span>运行已停止，审计轨迹已保留。</span></p>}
+    {run.error && <p className="notice danger"><Icon name="alert" size={16} /><span>分析异常终止 · {errorCodeLabel(run.error)}</span></p>}
+    {run.status === 'cancelled' && <p className="notice neutral" role="status"><Icon name="stop" size={16} /><span>分析已停止，已保存过程记录。</span></p>}
     <dl className="workspace-factbar">
-      <div><dt>阶段</dt><dd>{stageNames[run.stage] ?? run.stage}</dd></div>
-      <div><dt>截点</dt><dd>{trigger ? `${trigger.title}（${run.trigger_event_id}）` : run.trigger_event_id}</dd></div>
-      <div><dt>专科</dt><dd>{run.routing ? run.routing.selected_agents.map(role => roleNames[role]).join('、') : '待调度'}</dd></div>
-      <div><dt>审计</dt><dd>{run.last_seq} 条</dd></div>
+      <div><dt>当前阶段</dt><dd>{stageNames[run.stage] ?? run.stage}</dd></div>
+      <div><dt>选定时间点</dt><dd>{trigger ? `${trigger.title}（${run.trigger_event_id}）` : run.trigger_event_id}</dd></div>
+      <div><dt>参与科室</dt><dd>{run.routing ? run.routing.selected_agents.map(role => roleNames[role]).join('、') : '待分配'}</dd></div>
+      <div><dt>过程日志</dt><dd>{run.last_seq} 条</dd></div>
     </dl>
     <RunProgressStrip run={run} />
     <WorkspaceViews
       label="运行视图"
       tabs={[
-        { key: 'collaboration', label: '协作拓扑视图' },
-        { key: 'input', label: '冻结输入与影像', badge: frozen?.timeline.length },
-        { key: 'audit', label: '实时审计与指标', badge: run.last_seq },
+        { key: 'collaboration', label: '会诊流程图' },
+        { key: 'input', label: '当时可见资料', badge: frozen?.timeline.length },
+        { key: 'audit', label: '运行日志与耗时', badge: run.last_seq },
       ]}
       value={view}
       onChange={v => update({ view: v === 'collaboration' ? '' : v })}
@@ -222,35 +222,35 @@ export function ResearchReportPage() {
   if (!report) return null;
   const runPath = `/research/runs/${encodeURIComponent(runId)}`;
   return <div className="page-enter research-page workspace-page">
-    <Link to={runPath + runSearch} state={state} className="back-link"><Icon name="back" size={14} />返回协同运行 #{shortId(runId)}</Link>
+    <Link to={runPath + runSearch} state={state} className="back-link"><Icon name="back" size={14} />返回会诊记录 #{shortId(runId)}</Link>
     <header className="workspace-heading">
       <div>
-        <div className="workspace-title-line"><h1>多学科协同评议报告</h1><DecisionBadge decision={report.final_decision} /></div>
-        <p>病例 <code>{report.case_id}</code> · 版本 v{report.case_version} · 触发截点 <code>{report.trigger_event_id}</code> · {modeNameZh(report.mode)}</p>
+        <div className="workspace-title-line"><h1>多科审阅报告</h1><DecisionBadge decision={report.final_decision} /></div>
+        <p>病例 <code>{report.case_id}</code> · v{report.case_version} · 截至时间点 <code>{report.trigger_event_id}</code> · {modeNameZh(report.mode)}</p>
       </div>
       <div className="button-group">
         <a className="button secondary" href={`/api/v2/runs/${encodeURIComponent(runId)}/audit/download`}>
-          <Icon name="download" size={15} />导出审计日志 (JSONL)
+          <Icon name="download" size={15} />导出过程日志 (JSONL)
         </a>
         <a className="button primary" href={`/api/v2/runs/${encodeURIComponent(runId)}/report/download`}>
-          <Icon name="download" size={15} />下载结构化报告 (JSON)
+          <Icon name="download" size={15} />下载完整报告 (JSON)
         </a>
       </div>
     </header>
     <dl className="workspace-factbar">
-      <div><dt>工作流终态</dt><dd><Status status={report.status} /></dd></div>
-      <div><dt>有效意见 / 调度专科</dt><dd>{report.final_opinions.length} / {report.routing.selected_agents.length} 科</dd></div>
-      <div><dt>定向协商轮次</dt><dd>{report.discussion_rounds} 轮（上限 1 轮）</dd></div>
-      <div><dt>最终保留分歧</dt><dd>{report.unresolved_conflicts.length} 项</dd></div>
+      <div><dt>运行状态</dt><dd><Status status={report.status} /></dd></div>
+      <div><dt>有效意见 / 参与科室</dt><dd>{report.final_opinions.length} / {report.routing.selected_agents.length} 科</dd></div>
+      <div><dt>复议讨论</dt><dd>{report.discussion_rounds} 轮（最多 1 轮）</dd></div>
+      <div><dt>未解决分歧</dt><dd>{report.unresolved_conflicts.length} 项</dd></div>
     </dl>
     <WorkspaceViews
       label="报告视图"
       value={view}
       tabs={[
-        { key: 'summary', label: '审阅结论与门控' },
-        { key: 'opinions', label: '各专科意见演进', badge: report.final_opinions.length },
-        { key: 'ablation', label: '基线与消融对照', badge: 'B0–B3' },
-        { key: 'input', label: '冻结证据与来源', badge: report.evidence_registry.length },
+        { key: 'summary', label: '会诊结论与依据' },
+        { key: 'opinions', label: '各科室意见', badge: report.final_opinions.length },
+        { key: 'ablation', label: '方案对比', badge: '8 种' },
+        { key: 'input', label: '引用资料明细', badge: report.evidence_registry.length },
       ]}
       onChange={v => update({ view: v === 'summary' ? '' : v })}
     />
@@ -259,13 +259,13 @@ export function ResearchReportPage() {
         {report.unresolved_conflicts.length > 0 && (
           <section className="panel">
             <div className="workspace-section-heading">
-              <h2>未消解的跨科或同日来源分歧（安全门控已拦截）</h2>
-              <span className="pill status-failed">禁止多数票掩盖</span>
+              <h2>未解决的科室分歧或资料矛盾</h2>
+              <span className="pill status-failed">已触发安全提醒</span>
             </div>
             {report.unresolved_conflicts.map(conflict => (
               <div className="research-conflict" key={conflict.conflict_id}>
                 <strong>{conflict.description}</strong>
-                <p>涉及专科：{conflict.agent_ids.map(role => roleNames[role]).join('、')} · 分歧类型：{conflictDimensionLabel(conflict.dimension)}</p>
+                <p>涉及科室：{conflict.agent_ids.map(role => roleNames[role]).join('、')} · 类型：{conflictDimensionLabel(conflict.dimension)}</p>
               </div>
             ))}
           </section>
@@ -274,7 +274,7 @@ export function ResearchReportPage() {
         {consensusQuery.data && (
           <section className="panel">
             <div className="workspace-section-heading">
-              <h2>多智能体共识与分歧收敛指标</h2>
+              <h2>各科室意见一致性</h2>
               <span
                 className={`pill ${
                   consensusQuery.data.safety_veto_applied
@@ -287,45 +287,45 @@ export function ResearchReportPage() {
                 }`}
               >
                 {consensusQuery.data.safety_veto_applied
-                  ? '安全门控已否决（共识度归零）'
+                  ? '存在安全风险，不计一致'
                   : consensusQuery.data.converged === null
-                    ? '不适用（有效意见不足两份）'
+                    ? '不适用（不足两份意见）'
                     : consensusQuery.data.converged
-                      ? '意见已收敛'
-                      : '专科意见有分歧'}
+                      ? '意见已达成一致'
+                      : '科室意见仍有分歧'}
               </span>
             </div>
             <dl className="workspace-factbar">
               <div>
-                <dt>初审 → 终审决策熵</dt>
-                <dd>{consensusQuery.data.initial_entropy.toFixed(3)} → {consensusQuery.data.final_entropy.toFixed(3)}（ΔH {consensusQuery.data.entropy_reduction >= 0 ? `-${consensusQuery.data.entropy_reduction.toFixed(3)}` : `+${Math.abs(consensusQuery.data.entropy_reduction).toFixed(3)}`}）</dd>
+                <dt>讨论前后分歧度变化</dt>
+                <dd>{consensusQuery.data.initial_entropy.toFixed(3)} → {consensusQuery.data.final_entropy.toFixed(3)}</dd>
               </div>
               <div>
-                <dt>当前有效证据 Jaccard</dt>
+                <dt>引用证据重合率</dt>
                 <dd>
                   {consensusQuery.data.evidence_jaccard_mean === null
-                    ? '不适用（无可比专科对）'
+                    ? '暂无可比对'
                     : `${(consensusQuery.data.evidence_jaccard_mean * 100).toFixed(1)}%${consensusQuery.data.evidence_pair_count !== undefined ? `（${consensusQuery.data.evidence_pair_count} 对）` : ''}`}
                 </dd>
               </div>
               <div>
-                <dt>当前有效断言一致率</dt>
+                <dt>判断一致率</dt>
                 <dd>
                   {consensusQuery.data.claim_agreement_rate === null
-                    ? '不适用（无可比断言对）'
+                    ? '暂无可比项'
                     : `${(consensusQuery.data.claim_agreement_rate * 100).toFixed(1)}%${consensusQuery.data.matched_claim_pairs !== undefined && consensusQuery.data.comparable_claim_pairs !== undefined ? `（${consensusQuery.data.matched_claim_pairs}/${consensusQuery.data.comparable_claim_pairs}）` : ''}`}
                 </dd>
               </div>
               <div>
-                <dt>置信加权门控共识度 C</dt>
-                <dd>{consensusQuery.data.consensus_score.toFixed(3)}（意见修订 {consensusQuery.data.opinions_revised_count} 次）</dd>
+                <dt>综合一致度得分</dt>
+                <dd>{consensusQuery.data.consensus_score.toFixed(3)}（修改意见 {consensusQuery.data.opinions_revised_count} 次）</dd>
               </div>
             </dl>
             <p className="muted">
-              主指标与冲突检测共用截至截点的当前有效事实选择逻辑，避免跨日正常状态更新被误计为分歧。
+              系统会优先对比同一时期有效的最新事实，避免把不同日期的正常病情变化误当成分歧。
               {consensusQuery.data.historical_trajectory_claim_agreement_rate !== undefined && (
                 <>
-                  {' '}全轨迹含历史引用断言一致率：
+                  {' '}历史全轨迹一致率：
                   {consensusQuery.data.historical_trajectory_claim_agreement_rate === null
                     ? '不适用'
                     : `${(consensusQuery.data.historical_trajectory_claim_agreement_rate * 100).toFixed(1)}%${consensusQuery.data.historical_trajectory_matched_claim_pairs !== undefined && consensusQuery.data.historical_trajectory_comparable_claim_pairs !== undefined ? `（${consensusQuery.data.historical_trajectory_matched_claim_pairs}/${consensusQuery.data.historical_trajectory_comparable_claim_pairs}）` : ''}`}
@@ -339,33 +339,36 @@ export function ResearchReportPage() {
           <section className="panel">
             <div className="workspace-section-heading">
               <div>
-                <h2>时间边界防泄漏审计</h2>
-                <p className="muted">纳入 {temporalAuditQuery.data.allowed_event_count} / {temporalAuditQuery.data.original_event_count} · 屏蔽 {temporalAuditQuery.data.excluded_future_event_count}</p>
+                <h2>信息范围核查（未使用未来资料）</h2>
+                <p className="muted">本次仅使用前 {temporalAuditQuery.data.allowed_event_count} 条记录（共 {temporalAuditQuery.data.original_event_count} 条），已屏蔽后续 {temporalAuditQuery.data.excluded_future_event_count} 条</p>
               </div>
               <span className={`pill ${temporalAuditQuery.data.passed ? 'status-completed' : 'status-failed'}`}>
-                {temporalAuditQuery.data.passed ? '0 泄漏' : `${temporalAuditQuery.data.leaked_count} 项越界`}
+                {temporalAuditQuery.data.passed ? '核查通过 · 无未来信息泄漏' : `发现 ${temporalAuditQuery.data.leaked_count} 项越界`}
               </span>
             </div>
-            <div className="workspace-table-scroll">
-              <table className="workspace-table">
-                <thead>
-                  <tr><th>审计维度</th><th>状态</th><th>核验结论</th></tr>
-                </thead>
-                <tbody>
-                  {temporalAuditQuery.data.checks.map(chk => (
-                    <tr key={chk.code}>
-                      <td><code>{chk.code}</code></td>
-                      <td>
-                        <span className={`pill ${chk.status === 'passed' ? 'status-completed' : chk.status === 'warning' ? 'status-warning' : 'status-failed'}`}>
-                          {chk.status === 'passed' ? '通过' : chk.status === 'warning' ? '提示' : '越界'}
-                        </span>
-                      </td>
-                      <td>{chk.message}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+            <details className="workspace-advanced" open={!temporalAuditQuery.data.passed || undefined}>
+              <summary>查看详细核查条目（{temporalAuditQuery.data.checks.length} 项）</summary>
+              <div className="workspace-table-scroll">
+                <table className="workspace-table">
+                  <thead>
+                    <tr><th>核查项</th><th>结果</th><th>说明</th></tr>
+                  </thead>
+                  <tbody>
+                    {temporalAuditQuery.data.checks.map(chk => (
+                      <tr key={chk.code}>
+                        <td><code>{chk.code}</code></td>
+                        <td>
+                          <span className={`pill ${chk.status === 'passed' ? 'status-completed' : chk.status === 'warning' ? 'status-warning' : 'status-failed'}`}>
+                            {chk.status === 'passed' ? '通过' : chk.status === 'warning' ? '提示' : '越界'}
+                          </span>
+                        </td>
+                        <td>{chk.message}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </details>
           </section>
         )}
         <MetricsPanel metrics={report.metrics} mode={report.mode} />

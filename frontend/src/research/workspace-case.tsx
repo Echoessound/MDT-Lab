@@ -195,10 +195,10 @@ function AddEvent({ item, onSaved }: { item: ResearchCase; onSaved: (value: Rese
 }
 
 const caseViews = [
-  { key: 'timeline', label: '病程时间线' },
-  { key: 'workflow', label: '流程与影像' },
-  { key: 'routing', label: '专科调度依据' },
-  { key: 'sources', label: '数据来源与溯源' },
+  { key: 'timeline', label: '病程记录' },
+  { key: 'workflow', label: '完备度与影像' },
+  { key: 'routing', label: '参与科室' },
+  { key: 'sources', label: '资料来源' },
 ] as const;
 
 export function ResearchCasePage() {
@@ -278,16 +278,16 @@ function CaseWorkspace({ id }: { id: string }) {
   }
 
   const tabsWithBadges = [
-    { key: 'timeline' as const, label: '病程时间线', badge: item.timeline.length },
-    { key: 'workflow' as const, label: '流程与影像' },
-    { key: 'routing' as const, label: '专科调度依据', badge: routing.data ? `${routing.data.selected_agents.length} 科` : undefined },
-    { key: 'sources' as const, label: '数据来源与溯源', badge: item.unplaced_records.length ? `+${item.unplaced_records.length}` : undefined },
+    { key: 'timeline' as const, label: '病程记录', badge: item.timeline.length },
+    { key: 'workflow' as const, label: '完备度与影像' },
+    { key: 'routing' as const, label: '参与科室', badge: routing.data ? `${routing.data.selected_agents.length} 科` : undefined },
+    { key: 'sources' as const, label: '资料来源', badge: item.unplaced_records.length ? `+${item.unplaced_records.length}` : undefined },
   ];
 
   const pinnedIdx = pinnedTrigger ? item.timeline.findIndex(e => e.event_id === pinnedTrigger.event_id) : -1;
 
   return <div className="page-enter research-page workspace-page">
-    <Link to={`/${librarySearch}`} className="back-link"><Icon name="back" size={14} />返回病例工作台</Link>
+    <Link to={`/${librarySearch}`} className="back-link"><Icon name="back" size={14} />返回病例库</Link>
     <header className="workspace-heading">
       <div>
         <h1><code>{id}</code> · {clinicalCaseTitle(item)}</h1>
@@ -298,12 +298,12 @@ function CaseWorkspace({ id }: { id: string }) {
       <div className="button-group">
         {view !== 'workflow' && (
           <button type="button" className="button secondary" onClick={() => update({ view: 'workflow' })}>
-            <Icon name="route" size={15} />流程与影像
+            <Icon name="route" size={15} />完备度与影像
           </button>
         )}
         <button type="button" className="button secondary" disabled={!current} onClick={() => setAdding(value => !value)}>
           <Icon name={adding ? 'close' : 'file'} size={15} />
-          {adding ? '收起追加表单' : '追加合成病程'}
+          {adding ? '收起表单' : '补充模拟记录'}
         </button>
       </div>
     </header>
@@ -333,22 +333,22 @@ function CaseWorkspace({ id }: { id: string }) {
         </section>
 
         {item.timeline.length <= 24 && (
-          <section className="panel timeline-scrubber-panel" aria-label="病程截点滑轨">
+          <section className="panel timeline-scrubber-panel" aria-label="病程时间点滑轨">
             <div className="scrubber-header">
               <span>
-                <strong>截点滑轨</strong>
+                <strong>时间点选择</strong>
                 {' · '}
                 {pinnedTrigger
-                  ? `纳入 ${pinnedIdx + 1} / ${item.timeline.length}`
-                  : `全病程 ${item.timeline.length} 条`}
+                  ? `仅使用前 ${pinnedIdx + 1} 条（共 ${item.timeline.length} 条）`
+                  : `已包含全部 ${item.timeline.length} 条记录`}
               </span>
               {pinnedTrigger && (
                 <button type="button" className="text-link" onClick={() => update({ trigger: '' })}>
-                  取消锁定
+                  查看全部
                 </button>
               )}
             </div>
-            <div className="timeline-scrubber-rail" role="group" aria-label="选择病程冻结截点">
+            <div className="timeline-scrubber-rail" role="group" aria-label="选择分析截止时间点">
               {item.timeline.map((ev, idx) => {
                 const isSelected = pinnedIdx === idx;
                 const isPreReg = regIdx >= 0 && idx < regIdx;
@@ -413,66 +413,66 @@ function CaseWorkspace({ id }: { id: string }) {
 
       <aside className="panel workspace-launch">
         <div className="section-heading">
-          <h2>发起 MDT 协同审阅</h2>
+          <h2>发起多科会诊</h2>
           <span className="pill outline">v{item.version}</span>
         </div>
         <form className="research-form" onSubmit={event => { event.preventDefault(); if (canStart) start.mutate(undefined); }}>
           <div className="workspace-trigger">
-            <span>{pinnedTrigger ? `已锁定截点 · ${pinnedTrigger.event_id}` : `默认末次事件 · ${effectiveTrigger.event_id}（全病程）`}</span>
+            <span>{pinnedTrigger ? `截止时间点 · ${pinnedTrigger.event_id}` : `默认截止最新记录 · ${effectiveTrigger.event_id}`}</span>
             <strong>{effectiveTrigger.title}</strong>
             <small>{effectiveTrigger.occurred_at} · {eventNames[effectiveTrigger.event_type]}</small>
             {pinnedTrigger && (
               <button type="button" className="text-link" onClick={() => update({ trigger: '' })}>
-                取消锁定（恢复末次事件）
+                改回全部病程
               </button>
             )}
             {view !== 'timeline' && (
               <button type="button" className="text-link" onClick={() => update({ view: '' })}>
-                返回时间线更换截点 <Icon name="arrow" size={12} />
+                回到病程选择时间点 <Icon name="arrow" size={12} />
               </button>
             )}
           </div>
 
           <label>
-            专科调度策略
+            科室分配方式
             <select value={routingMode} onChange={event => update({ routing: event.target.value === 'event' ? '' : event.target.value })}>
-              <option value="event">按事件智能路由（默认）</option>
-              <option value="adaptive">纵向风险效用自适应路由</option>
-              <option value="fixed">固定四专科全员对照</option>
+              <option value="event">按事件自动选科室（推荐）</option>
+              <option value="adaptive">按风险动态增补科室</option>
+              <option value="fixed">固定全部四科室</option>
             </select>
           </label>
 
           <div className="workspace-routing">
-            <span>本次参与专科（{routing.data?.selected_agents.length ?? 0} / 4 科）</span>
+            <span>本次参与科室（{routing.data?.selected_agents.length ?? 0} / 4 个）</span>
             {routing.data ? (
               <div>{routing.data.selected_agents.map(role => <span key={role}>{roleNames[role]}</span>)}</div>
             ) : (
-              <p>{routing.isError ? '调度规则读取失败' : '正在计算路由…'}</p>
+              <p>{routing.isError ? '科室规则读取失败' : '正在分配科室…'}</p>
             )}
           </div>
 
           <label>
-            执行引擎模式
+            运行方式
             <select value={mode} onChange={event => update({ mode: event.target.value === 'llm' ? 'llm' : '', scenario: '' })}>
-              <option value="mock">本地确定性规则仿真</option>
-              <option value="llm" disabled={!modelsReady}>大模型智能推演{modelsReady ? '' : '（需先配置模型）'}</option>
+              <option value="mock">本地模拟（免配置密钥）</option>
+              <option value="llm" disabled={!modelsReady}>大模型分析{modelsReady ? '' : '（需先配置密钥）'}</option>
             </select>
           </label>
 
           <div className="llm-readiness-box" data-ready={modelsReady}>
             <span>
-              <strong>{modelsReady ? '专科大模型已就绪' : '大模型尚未配置密钥'}</strong>
+              <strong>{modelsReady ? '大模型已就绪' : '暂未配置大模型密钥'}</strong>
               {' · '}
-              {modelsReady ? '可直接切换为大模型智能推演' : '当前可用本地规则仿真离线验证'}
+              {modelsReady ? '可切换为大模型真实推演' : '可直接用本地模拟体验完整流程'}
             </span>
             <Link className="text-link" to="/settings/models">
-              {modelsReady ? '管理方案' : '去配置'} <Icon name="arrow" size={12} />
+              {modelsReady ? '模型配置' : '去配置'} <Icon name="arrow" size={12} />
             </Link>
           </div>
 
           {mode === 'mock' && (
             <details className="workspace-advanced" open={scenario !== 'standard' || undefined}>
-              <summary>异常与边界验证场景{scenario !== 'standard' ? ` · ${scenarioNames[scenario]}` : ''}</summary>
+              <summary>模拟压力测试场景{scenario !== 'standard' ? ` · ${scenarioNames[scenario]}` : ''}</summary>
               <label className="sr-only" htmlFor="case-scenario">规则场景</label>
               <select id="case-scenario" value={scenario} onChange={event => update({ scenario: event.target.value === 'standard' ? '' : event.target.value })}>
                 {Object.entries(scenarioNames).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
@@ -482,33 +482,27 @@ function CaseWorkspace({ id }: { id: string }) {
 
           {!regCheck.runnable && (
             <span className="pill status-failed">
-              早于入组 ({regCheck.registrationEventId ?? 'A0'}) · 禁跑
+              早于入组登记 ({regCheck.registrationEventId ?? 'A0'}) · 暂不可发起
             </span>
           )}
-          {scenarioBlocked && <span className="pill status-warning">保留分歧需至少 2 专科</span>}
+          {scenarioBlocked && <span className="pill status-warning">模拟分歧至少需要 2 个科室</span>}
           <InlineError error={routing.error || models.error || start.error} />
           <p className="workspace-boundary">
-            截断至 v{item.version} / <code>{effectiveTrigger.event_id}</code>（纳入 {pinnedIdx >= 0 ? pinnedIdx + 1 : item.timeline.length}/{item.timeline.length}）
+            仅可见前 {pinnedIdx >= 0 ? pinnedIdx + 1 : item.timeline.length}/{item.timeline.length} 条记录（截至 {effectiveTrigger.event_id}）
           </p>
           <button type="submit" className="button primary full" disabled={!canStart}>
             <Icon name="play" size={15} />
-            {start.isPending ? '正在启动协同工作流…' : '启动 MDT 协同运行'}
+            {start.isPending ? '正在开始分析…' : '开始多科会诊'}
           </button>
           <div className="launch-footer-links">
-            <button type="button" className="text-link" onClick={() => update({ view: 'workflow' })}>
-              <Icon name="eye" size={13} />流程与影像
-            </button>
             <Link
               className="text-link"
               to={`/research/experiments?view=annotate&scenario=${encodeURIComponent(`${id}:v${item.version}:${effectiveTrigger.event_id}`)}`}
             >
-              <Icon name="check" size={13} />盲标当前截点
+              <Icon name="check" size={13} />填写参考答案
             </Link>
             <Link className="text-link" to={`/research/experiments?case=${encodeURIComponent(id)}`}>
-              <Icon name="route" size={13} />对比 8 组消融
-            </Link>
-            <Link className="text-link" to="/settings/models">
-              <Icon name="settings" size={13} />专科模型设置
+              <Icon name="route" size={13} />对比多种方案
             </Link>
           </div>
         </form>

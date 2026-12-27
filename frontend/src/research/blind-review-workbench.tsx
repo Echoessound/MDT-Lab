@@ -57,7 +57,7 @@ function ReferenceForm({ task, reviewer, material, existing, onChanged }: {
   return <div className="workspace-column">
     <section className="panel blind-material-panel">
       <div className="workspace-section-heading">
-        <div><h2>截点材料</h2>
+        <div><h2>当时可见病历资料</h2>
           <p className="muted">{task.case_id} · v{task.case_version} · {material.events.at(-1)?.occurred_at}（{task.trigger_event_id}）</p>
         </div>
         <span className="pill outline">{material.events.length} 条记录</span>
@@ -78,22 +78,22 @@ function ReferenceForm({ task, reviewer, material, existing, onChanged }: {
         </article>)}</div>
     </section>
     <section className="panel">
-      <div className="workspace-section-heading"><h2>参考判断</h2>
+      <div className="workspace-section-heading"><h2>我的参考判断</h2>
         {existing && <span className="pill soft" role="status">已保存 · {reviewer}</span>}</div>
-      {locked ? <p className="muted">{reviewer ? '已有他人参考，请选择待标任务。' : '请先填写标注人编号。'}</p>
+      {locked ? <p className="muted">{reviewer ? '已有其他人填写参考答案，请选下一项或切换为「多人核对与仲裁」。' : '请先在左侧输入你的标注人编号。'}</p>
         : <form className="research-form" onSubmit={e => {
             e.preventDefault();
             if (decision && roles.length && !busy && !stale && !conflictIncomplete) save.mutate(decision);
           }}>
-          {stale && <p className="notice" role="alert">材料指纹已变更，请核查版本。</p>}
-          <label>预期流程结论
+          {stale && <p className="notice" role="alert">病例内容有更新，请刷新后再核对。</p>}
+          <label>参考结论
             <select value={decision} required onChange={e => setDecision(e.target.value as Decision)}>
               <option value="" disabled>请选择结论</option>
-              <option value="READY_FOR_REVIEW">可进入人工资料复核</option>
-              <option value="NEED_MORE_INFORMATION">需要补充资料</option>
-              <option value="DEFER_DECISION">暂缓判断</option>
+              <option value="READY_FOR_REVIEW">建议推进方案评估</option>
+              <option value="NEED_MORE_INFORMATION">资料不足，需先补充检查</option>
+              <option value="DEFER_DECISION">风险高或有分歧，建议暂缓</option>
             </select></label>
-          <fieldset className="blind-roles"><legend>必要参与专科（至少一科）</legend>
+          <fieldset className="blind-roles"><legend>应参与讨论的科室（至少选 1 个）</legend>
             <div className="fact-toggle-grid">{roleOrder.map(role =>
               <label key={role} className={`fact-toggle-chip ${roles.includes(role) ? 'is-active' : ''}`}>
                 <input type="checkbox" checked={roles.includes(role)} onChange={() => setRoles(prev => toggle(prev, role))} />

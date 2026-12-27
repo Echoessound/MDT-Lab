@@ -46,16 +46,16 @@ export function ModelSettingsPage() {
   return <div className="page-enter research-page agent-console">
     <header className="page-heading">
       <div>
-        <h1>模型连接设置</h1>
-        <p>共享默认与分专科连接方案</p>
+        <h1>大模型配置</h1>
+        <p>可设置统一默认模型，也可为不同科室单独指定模型</p>
       </div>
-      <Link className="button secondary" to="/research/agents"><Icon name="network" size={15} />协同拓扑</Link>
+      <Link className="button secondary" to="/research/agents"><Icon name="network" size={15} />返回会诊看板</Link>
     </header>
     {shared.isPending || agents.isPending ? <Loading /> : shared.isError || agents.isError ?
       <ErrorState error={shared.error ?? agents.error} retry={() => { void shared.refetch(); void agents.refetch(); }} /> :
       <div className="model-workspace">
-        <section className="panel model-roster" aria-label="模型连接列表">
-          <div className="model-section-heading"><h2>连接列表</h2></div>
+        <section className="panel model-roster" aria-label="模型使用范围">
+          <div className="model-section-heading"><h2>使用范围</h2></div>
           {[{ scope: 'default' as ModelScope, status: shared.data }, ...agents.data.map(agent => ({ scope: agent.agent_id, status: agent }))].map(item => (
             <button key={item.scope} type="button" aria-pressed={item.scope === scope} disabled={busy && item.scope !== scope}
               onClick={() => selectScope(item.scope)} className="model-connection">

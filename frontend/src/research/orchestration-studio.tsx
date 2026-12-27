@@ -17,10 +17,10 @@ import type {
 import './orchestration-studio.css';
 
 const studioTabs = [
-  { key: 'workflows', label: 'DAG 编排设计' },
-  { key: 'runs', label: '运行与审批中心' },
-  { key: 'agents', label: '自定义 Agent' },
-  { key: 'artifacts', label: '产物预览库' },
+  { key: 'workflows', label: '流程画布' },
+  { key: 'runs', label: '运行与人工确认' },
+  { key: 'agents', label: '自定义角色' },
+  { key: 'artifacts', label: '生成结果库' },
 ] as const;
 
 type StudioTab = (typeof studioTabs)[number]['key'];
@@ -932,13 +932,13 @@ function RunsTab({
                 {selectedNode.error && <p className="inline-error">{selectedNode.error}</p>}
                 {selectedNode.reasoning_text && (
                   <details open>
-                    <summary>节点思维链 (CoT)</summary>
+                    <summary>节点思考过程</summary>
                     <div className="orch-cot-box">{selectedNode.reasoning_text}</div>
                   </details>
                 )}
                 {selectedNode.tool_logs.length > 0 && (
                   <details>
-                    <summary>只读临床工具轨迹（{selectedNode.tool_logs.length} 项）</summary>
+                    <summary>只读资料查询记录（{selectedNode.tool_logs.length} 项）</summary>
                     {selectedNode.tool_logs.map((tl, idx) => (
                       <p key={idx}><span className="pill soft">{tl.tool}</span> {tl.summary}</p>
                     ))}
@@ -951,12 +951,12 @@ function RunsTab({
                 )}
               </>
             ) : (
-              <p className="muted">选择左侧 DAG 节点查看 CoT 与输出。</p>
+              <p className="muted">点击左侧任意流程节点，即可查看该步骤的思考过程与输出结果。</p>
             )}
           </section>
         </>
       ) : (
-        <section className="panel"><p className="muted">暂无可展示的运行。</p></section>
+        <section className="panel"><p className="muted">暂无可展示的运行记录。</p></section>
       )}
     </div>
   );
@@ -976,10 +976,10 @@ function ArtifactsTab({ onPreview }: { onPreview: (art: OrchestrationArtifact) =
   return (
     <section className="panel orch-form-grid">
       <div className="orch-toolbar">
-        <h2 className="orch-toolbar-grow">编排产物库（{artifacts.data.length}）</h2>
+        <h2 className="orch-toolbar-grow">生成结果库（{artifacts.data.length}）</h2>
       </div>
       {artifacts.data.length === 0 ? (
-        <p className="muted">工作流节点以 JSON 输出 {"{\"type\",\"title\",\"content\"}"} 时将自动注册产物，也可在运行中心手动保存。</p>
+        <p className="muted">节点按规范输出结构化内容时会自动存入这里，也可以在「运行与人工确认」页面手动保存。</p>
       ) : (
         <div className="orch-artifact-grid">
           {artifacts.data.map(art => (
@@ -1022,17 +1022,17 @@ export function OrchestrationStudioPage() {
     <div className="page-enter research-page orch-page">
       <header className="page-heading">
         <div>
-          <h1>自定义 Agent 与 DAG 编排工作站</h1>
-          <p>对标 Echo-WorkStation：自定义角色 Persona 与只读工具集、可视化 DAG 连线与人工审批门、CoT 实时追踪及结构化产物预览</p>
+          <h1>自定义会诊流程</h1>
+          <p>按需添加或修改参与讨论的科室角色、连接流程步骤与人工确认环节，并预览生成的报告</p>
         </div>
         <div className="button-group">
-          <Link className="button secondary" to="/research/agents"><Icon name="network" size={15} />返回固定四科协同</Link>
-          <Link className="button secondary" to="/settings/models"><Icon name="settings" size={15} />模型方案设置</Link>
+          <Link className="button secondary" to="/research/agents"><Icon name="network" size={15} />返回会诊看板</Link>
+          <Link className="button secondary" to="/settings/models"><Icon name="settings" size={15} />模型配置</Link>
         </div>
       </header>
 
       <WorkspaceViews
-        label="编排工作站视图切换"
+        label="自定义流程视图切换"
         tabs={studioTabs.map(t => ({ key: t.key, label: t.label }))}
         value={activeTab}
         onChange={setTab}

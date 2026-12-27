@@ -14,9 +14,9 @@ import { sourceNameLabel } from './zh-dict';
 const maxBatchCases = 50;
 
 const expTabs = [
-  { key: 'batch', label: '8 组配对实验与导出' },
-  { key: 'annotate', label: '独立盲标工作台' },
-  { key: 'pipeline', label: '多模态数据接入架构' },
+  { key: 'batch', label: '8 种方案对比' },
+  { key: 'annotate', label: '人工参考答案' },
+  { key: 'pipeline', label: '数据支持范围' },
 ] as const;
 
 function downloadText(filename: string, content: string, mime: string) {
@@ -58,30 +58,34 @@ function EvaluationMethodTable({
   methods,
   annotatedCount,
   maxAvgCalls,
+  showDetailedMetrics = false,
 }: {
   methods: MethodRow[];
   annotatedCount: number;
   maxAvgCalls: number;
+  showDetailedMetrics?: boolean;
 }) {
   return (
     <div className="workspace-table-scroll">
       <table className="workspace-table ablation-table">
         <thead>
           <tr>
-            <th>方法组</th>
+            <th>分析方案</th>
             <th>平均调用</th>
-            <th>节省</th>
-            <th>结论分布（复核 / 补件 / 暂缓 / 无输出）</th>
+            <th>节省调用</th>
+            <th>结论分布（推进 / 补查 / 暂缓 / 无输出）</th>
             <th>拦截</th>
             {annotatedCount > 0 && <>
-              <th>专科召回</th>
-              <th>错误放行</th>
-              <th>过度暂缓</th>
               <th>准确率</th>
-              <th>宏 F1</th>
-              <th>缺件 F1</th>
-              <th>冲突 F1</th>
-              <th>证据召回</th>
+              <th>错误放行</th>
+              {showDetailedMetrics && <>
+                <th>科室召回</th>
+                <th>过度暂缓</th>
+                <th>宏 F1</th>
+                <th>缺项 F1</th>
+                <th>矛盾 F1</th>
+                <th>证据召回</th>
+              </>}
             </>}
           </tr>
         </thead>
@@ -120,7 +124,7 @@ function EvaluationMethodTable({
                   <div
                     className="exp-stacked-bar"
                     style={stackedVars}
-                    title={`复核 ${row.decisions.READY_FOR_REVIEW ?? 0} / 补件 ${row.decisions.NEED_MORE_INFORMATION ?? 0} / 暂缓 ${row.decisions.DEFER_DECISION ?? 0} / 无输出 ${noOutput}`}
+                    title={`推进 ${row.decisions.READY_FOR_REVIEW ?? 0} / 补查 ${row.decisions.NEED_MORE_INFORMATION ?? 0} / 暂缓 ${row.decisions.DEFER_DECISION ?? 0} / 无输出 ${noOutput}`}
                   >
                     <span className="seg-ready" />
                     <span className="seg-need" />
@@ -132,16 +136,18 @@ function EvaluationMethodTable({
                 </td>
                 <td className="workspace-number">{row.gate_interceptions}</td>
                 {annotatedCount > 0 && <>
-                  <td className="workspace-number">{pct(row.specialist_recall)}</td>
+                  <td className="workspace-number">{pct(row.accuracy)}</td>
                   <td className="workspace-number">{pct(row.false_pass_rate)}
                     <small>{row.false_pass_count}/{row.false_pass_denominator}</small></td>
-                  <td className="workspace-number">{pct(row.over_deferral_rate)}
-                    <small>{row.over_deferral_count}/{row.over_deferral_denominator}</small></td>
-                  <td className="workspace-number">{pct(row.accuracy)}</td>
-                  <td className="workspace-number">{pct(row.macro_f1)}</td>
-                  <td className="workspace-number">{pct(row.missing_field_f1)}</td>
-                  <td className="workspace-number">{pct(row.conflict_fact_f1)}</td>
-                  <td className="workspace-number">{pct(row.key_evidence_recall)}</td>
+                  {showDetailedMetrics && <>
+                    <td className="workspace-number">{pct(row.specialist_recall)}</td>
+                    <td className="workspace-number">{pct(row.over_deferral_rate)}
+                      <small>{row.over_deferral_count}/{row.over_deferral_denominator}</small></td>
+                    <td className="workspace-number">{pct(row.macro_f1)}</td>
+                    <td className="workspace-number">{pct(row.missing_field_f1)}</td>
+                    <td className="workspace-number">{pct(row.conflict_fact_f1)}</td>
+                    <td className="workspace-number">{pct(row.key_evidence_recall)}</td>
+                  </>}
                 </>}
               </tr>
             );
@@ -163,6 +169,7 @@ function BatchEvaluationView({
   onScopeChange,
   onReferenceSourceChange,
   onToggleCase,
+  onSelectIds,
   onRun,
 }: {
   cases: CaseIndexItem[];
@@ -175,10 +182,13 @@ function BatchEvaluationView({
   onScopeChange: (v: 'all' | 'latest') => void;
   onReferenceSourceChange: (v: 'merged' | 'single_only') => void;
   onToggleCase: (id: string) => void;
+  onSelectIds: (ids: string[]) => void;
   onRun: () => void;
 }) {
   const [copied, setCopied] = useState(false);
   const [stratAxis, setStratAxis] = useState<StratAxis>('overall');
+  const [caseSearch, setCaseSearch] = useState('');
+  const [showDetailedMetrics, setShowDetailedMetrics] = useState(false);
   const exportReferences = useMutation({
     mutationFn: researchApi.annotations,
     onSuccess: records => {
@@ -187,6 +197,14 @@ function BatchEvaluationView({
     },
   });
   const [scenarioFilter, setScenarioFilter] = useState<'all' | 'memory' | 'annotated' | 'unannotated'>('all');
+
+  const filteredPickCases = useMemo(() => {
+    const q = caseSearch.trim().toLowerCase();
+    const matched = q
+      ? cases.filter(c => [c.case_id, c.title, c.disease].some(v => v.toLowerCase().includes(q)))
+      : cases;
+    return { total: matched.length, rows: matched.slice(0, 60) };
+  }, [cases, caseSearch]);
 
   const activeLatex = stratAxis === 'overall'
     ? evaluation?.latex_table ?? ''
@@ -221,41 +239,85 @@ function BatchEvaluationView({
       <section className="panel exp-control-panel">
         <div className="workspace-section-heading">
           <div>
-            <h2>配对病例与截点</h2>
-            <p className="muted">上限 {maxBatchCases} 例 · 8 组确定性规则对照</p>
+            <h2>选择对比病例</h2>
+            <p className="muted">
+              已选 {selectedIds.length} 份（单次最多 {maxBatchCases} 份 · 当前库共 {cases.length} 份）
+            </p>
           </div>
           <div className="button-group">
             <button type="button" className="button secondary" disabled={exportReferences.isPending}
               onClick={() => exportReferences.mutate()}>
-              <Icon name="download" size={15} />导出单人盲标
+              <Icon name="download" size={15} />导出单人参考
             </button>
-            <select aria-label="参考来源" value={referenceSource} onChange={e => onReferenceSourceChange(e.target.value as 'merged' | 'single_only')}>
+            <select aria-label="参考答案来源" value={referenceSource} onChange={e => onReferenceSourceChange(e.target.value as 'merged' | 'single_only')}>
               <option value="merged">多人共识优先</option>
-              <option value="single_only">仅单人标注</option>
+              <option value="single_only">仅单人答案</option>
             </select>
-            <select aria-label="截点范围" value={scope} onChange={e => onScopeChange(e.target.value as 'all' | 'latest')}>
-              <option value="all">全部截点</option>
-              <option value="latest">最新截点</option>
+            <select aria-label="时间点范围" value={scope} onChange={e => onScopeChange(e.target.value as 'all' | 'latest')}>
+              <option value="all">全部时间点</option>
+              <option value="latest">仅最新时间点</option>
             </select>
             <button type="button" className="button primary" disabled={busy || selectedIds.length === 0} onClick={onRun}>
               <Icon name="play" size={15} />
-              {busy ? '评测中…' : `运行评测（${selectedIds.length} 例）`}
+              {busy ? '正在对比…' : `开始对比（${selectedIds.length} 份）`}
             </button>
           </div>
         </div>
 
-        <div className="exp-case-chips" role="group" aria-label="选择参与评测的病例">
-          {cases.map(item => {
-            const active = selectedIds.includes(item.case_id);
-            return (
-              <label key={item.case_id} className={`fact-toggle-chip ${active ? 'is-active' : ''}`}>
-                <input type="checkbox" disabled={!active && selectedIds.length >= maxBatchCases} checked={active} onChange={() => onToggleCase(item.case_id)} />
-                <span>{item.case_id}</span>
-                <small>v{item.version} · {item.event_count}</small>
-              </label>
-            );
-          })}
+        <div className="scenario-filter-bar" role="group" aria-label="快速选病例">
+          <button
+            type="button"
+            className="filter-chip"
+            onClick={() => onSelectIds(cases.slice(0, maxBatchCases).map(c => c.case_id))}
+          >
+            选前 {Math.min(maxBatchCases, cases.length)} 例
+          </button>
+          <button
+            type="button"
+            className="filter-chip"
+            onClick={() => onSelectIds(cases.filter(c => c.event_count <= 30).slice(0, maxBatchCases).map(c => c.case_id))}
+          >
+            仅选轻量短病例
+          </button>
+          <button
+            type="button"
+            className="filter-chip"
+            disabled={selectedIds.length === 0}
+            onClick={() => onSelectIds([])}
+          >
+            清空已选
+          </button>
         </div>
+
+        <details className="workspace-advanced">
+          <summary>按编号搜索或微调勾选病例（展示匹配前 60 份，防止列表过长）</summary>
+          <div className="workspace-toolbar">
+            <label className="workspace-search">
+              <span className="sr-only">搜索对比病例</span>
+              <input
+                type="search"
+                value={caseSearch}
+                onChange={e => setCaseSearch(e.target.value)}
+                placeholder="输入病例编号、名称或病种筛选…"
+              />
+            </label>
+            <span className="workspace-meta">
+              匹配 {filteredPickCases.total} 份，显示前 {filteredPickCases.rows.length} 份
+            </span>
+          </div>
+          <div className="exp-case-chips" role="group" aria-label="选择参与评测的病例">
+            {filteredPickCases.rows.map(item => {
+              const active = selectedIds.includes(item.case_id);
+              return (
+                <label key={item.case_id} className={`fact-toggle-chip ${active ? 'is-active' : ''}`}>
+                  <input type="checkbox" disabled={!active && selectedIds.length >= maxBatchCases} checked={active} onChange={() => onToggleCase(item.case_id)} />
+                  <span>{item.case_id}</span>
+                  <small>v{item.version} · {item.event_count}</small>
+                </label>
+              );
+            })}
+          </div>
+        </details>
         <InlineError error={error || exportReferences.error} />
       </section>
 
@@ -263,32 +325,32 @@ function BatchEvaluationView({
         <>
           <div className="telemetry-grid">
             <div className="telemetry-card stagger-item" style={{ '--stagger-i': 0 } as React.CSSProperties}>
-              <span>评测规模</span>
-              <strong>{evaluation.family_count} 族 <small>/ {evaluation.scenario_count} 截点</small></strong>
-              <p>{evaluation.scenario_count * evaluation.methods.length} 条配对轨迹</p>
+              <span>对比规模</span>
+              <strong>{evaluation.family_count} 例患者 <small>/ {evaluation.scenario_count} 时间点</small></strong>
+              <p>{evaluation.scenario_count * evaluation.methods.length} 条分析记录</p>
             </div>
             <div className="telemetry-card stagger-item accent" style={{ '--stagger-i': 1 } as React.CSSProperties}>
-              <span>B3 较 A3 节省</span>
+              <span>自动选科节省调用</span>
               <strong>{b3 ? `${b3.call_saving_vs_fixed_pct}%` : '—'}</strong>
-              <p>均值 {b3?.avg_calls ?? 0} vs {evaluation.methods.find(m => m.method_id === 'A3')?.avg_calls ?? 0} 次</p>
+              <p>均值 {b3?.avg_calls ?? 0} vs 全员 {evaluation.methods.find(m => m.method_id === 'A3')?.avg_calls ?? 0} 次</p>
             </div>
             <div className="telemetry-card stagger-item" style={{ '--stagger-i': 2 } as React.CSSProperties}>
-              <span>纵向记忆影响</span>
+              <span>历史记忆带来的改变</span>
               <strong>{evaluation.memory_impact_scenarios ?? '—'} <small>/ {evaluation.scenario_count}</small></strong>
-              <p>A1 vs B3 结论或缺项变化</p>
+              <p>有连续病历记忆前后结论发生变化的节点</p>
             </div>
             <div className="telemetry-card stagger-item" style={{ '--stagger-i': 3 } as React.CSSProperties}>
-              <span>参考覆盖</span>
+              <span>已有参考答案</span>
               <strong>{evaluation.annotated_scenario_count} <small>/ {evaluation.scenario_count}</small></strong>
-              <p>{evaluation.protocol_version} · {referenceSource === 'merged' ? '共识优先' : '仅单人'}</p>
+              <p>{referenceSource === 'merged' ? '多人共识优先' : '仅单人标注'}</p>
             </div>
           </div>
 
           <section className="panel workflow-card">
             <div className="workspace-section-heading">
               <div>
-                <h2>方法对照与分层汇总</h2>
-                <div className="scenario-filter-bar" role="group" aria-label="分层维度切换">
+                <h2>对比结果汇总</h2>
+                <div className="scenario-filter-bar" role="group" aria-label="分组维度切换">
                   {(Object.keys(stratLabels) as StratAxis[]).map(axis => (
                     <button
                       key={axis}
@@ -299,19 +361,28 @@ function BatchEvaluationView({
                       {stratLabels[axis]}
                     </button>
                   ))}
+                  {evaluation.annotated_scenario_count > 0 && (
+                    <button
+                      type="button"
+                      className={`filter-chip ${showDetailedMetrics ? 'is-active' : ''}`}
+                      onClick={() => setShowDetailedMetrics(v => !v)}
+                    >
+                      {showDetailedMetrics ? '收起详细指标 (F1 / 召回)' : '显示详细指标 (F1 / 召回)'}
+                    </button>
+                  )}
                 </div>
               </div>
               <div className="button-group">
                 <button type="button" className="button secondary" onClick={() => void copyLatex()}>
                   <Icon name={copied ? 'check' : 'file'} size={15} />
-                  {copied ? '已复制 LaTeX' : '复制 LaTeX'}
+                  {copied ? '已复制 LaTeX' : '复制论文表格'}
                 </button>
                 <button
                   type="button"
                   className="button primary"
                   onClick={() => downloadText('mdt_ablation_scores.csv', evaluation.scores_csv, 'text/csv;charset=utf-8')}
                 >
-                  <Icon name="download" size={15} />scores.csv
+                  <Icon name="download" size={15} />导出成绩表 (CSV)
                 </button>
                 {evaluation.error_analysis && evaluation.error_analysis.length > 0 && (
                   <button
@@ -319,7 +390,7 @@ function BatchEvaluationView({
                     className="button secondary"
                     onClick={() => downloadText('mdt_error_analysis.csv', evaluation.error_analysis_csv ?? '', 'text/csv;charset=utf-8')}
                   >
-                    <Icon name="download" size={15} />误差 CSV
+                    <Icon name="download" size={15} />导出错题明细
                   </button>
                 )}
               </div>
@@ -330,9 +401,10 @@ function BatchEvaluationView({
                 methods={evaluation.methods}
                 annotatedCount={evaluation.annotated_scenario_count}
                 maxAvgCalls={maxAvgCalls}
+                showDetailedMetrics={showDetailedMetrics}
               />
             ) : stratBuckets.length === 0 ? (
-              <p className="workspace-empty">该维度暂无分层记录。</p>
+              <p className="workspace-empty">该分组维度暂无记录。</p>
             ) : (
               <div className="workspace-column">
                 {stratBuckets.map(bucket => (
@@ -340,13 +412,14 @@ function BatchEvaluationView({
                     <div className="workspace-section-heading heading-flush">
                       <h3>{formatStratumName(stratAxis, bucket.stratum)}</h3>
                       <span className="pill outline">
-                        {bucket.family_count} 族 · {bucket.scenario_count} 截点 · 已标 {bucket.annotated_scenario_count}
+                        {bucket.family_count} 例患者 · {bucket.scenario_count} 时间点 · 已标 {bucket.annotated_scenario_count}
                       </span>
                     </div>
                     <EvaluationMethodTable
                       methods={bucket.methods}
                       annotatedCount={bucket.annotated_scenario_count}
                       maxAvgCalls={Math.max(1, ...bucket.methods.map(m => m.avg_calls))}
+                      showDetailedMetrics={showDetailedMetrics}
                     />
                   </div>
                 ))}
@@ -363,12 +436,12 @@ function BatchEvaluationView({
             <section className="panel workflow-card">
               <div className="workspace-section-heading">
                 <div>
-                  <h2>病例族聚类 Bootstrap 95% CI</h2>
+                  <h2>关键方案对比与统计检验 (95% 置信区间)</h2>
                   <p className="muted">
-                    <code>{evaluation.paired_statistics.cluster_unit}</code> · {evaluation.paired_statistics.bootstrap_resamples}× (seed={evaluation.paired_statistics.bootstrap_seed})
+                    按患者分组重采样 {evaluation.paired_statistics.bootstrap_resamples} 次（随机种子 {evaluation.paired_statistics.bootstrap_seed}）
                   </p>
                 </div>
-                <span className="pill soft">{evaluation.paired_statistics.family_count} 病例族</span>
+                <span className="pill soft">{evaluation.paired_statistics.family_count} 位患者</span>
               </div>
 
               <div className="contrast-grid">
@@ -547,8 +620,8 @@ function DataCapabilitiesView() {
   return (
     <section className="panel workflow-card">
       <div className="workspace-section-heading">
-        <h2>多类型数据接入与防泄漏架构</h2>
-        <span className="pill soft">5 类模态</span>
+        <h2>支持的数据类型与防泄漏保护</h2>
+        <span className="pill soft">5 类数据类型</span>
       </div>
       <div className="capability-grid">
         {query.data.map((item, idx) => (
@@ -561,8 +634,8 @@ function DataCapabilitiesView() {
               {item.formats.map(f => <code key={f}>{f}</code>)}
             </div>
             <dl className="capability-dl">
-              <div><dt>处理流水线</dt><dd>{item.processing}</dd></div>
-              <div><dt>防泄漏与合规守则</dt><dd>{item.temporal_guard}</dd></div>
+              <div><dt>整理方式</dt><dd>{item.processing}</dd></div>
+              <div><dt>隐私与时间边界保护</dt><dd>{item.temporal_guard}</dd></div>
             </dl>
           </article>
         ))}
@@ -617,22 +690,22 @@ export function ExperimentsPage() {
   }
 
   const tabsWithBadges = [
-    { key: 'batch' as const, label: '8 组配对实验与导出', badge: evaluate.data ? `${evaluate.data.scenario_count} 截点` : undefined },
-    { key: 'annotate' as const, label: '独立盲标工作台' },
-    { key: 'pipeline' as const, label: '多模态数据接入' },
+    { key: 'batch' as const, label: '8 种方案对比', badge: evaluate.data ? `${evaluate.data.scenario_count} 时间点` : undefined },
+    { key: 'annotate' as const, label: '人工参考答案' },
+    { key: 'pipeline' as const, label: '数据支持范围' },
   ];
 
   return (
     <div className="page-enter research-page workspace-page">
       <header className="workspace-heading">
         <div>
-          <h1>实验与盲标</h1>
-          <p>冻结截点独立盲标 · 8 组配对评测</p>
+          <h1>对比实验</h1>
+          <p>批量对比 8 种分析方案表现，或填写人工参考答案</p>
         </div>
       </header>
 
       <WorkspaceViews
-        label="实验与评测视图"
+        label="实验与标注视图"
         tabs={tabsWithBadges}
         value={view}
         onChange={v => update({ view: v === 'batch' ? '' : v })}
@@ -651,6 +724,7 @@ export function ExperimentsPage() {
             onScopeChange={value => { evaluate.reset(); setScope(value); }}
             onReferenceSourceChange={value => { evaluate.reset(); setReferenceSource(value); }}
             onToggleCase={toggleCase}
+            onSelectIds={ids => { evaluate.reset(); setSelectedIds(ids); }}
             onRun={() => evaluate.mutate({
               case_ids: selectedIds, trigger_scope: scope, reference_source: referenceSource,
               case_versions: Object.fromEntries(casesQuery.data.filter(item => selectedIds.includes(item.case_id))
@@ -660,11 +734,11 @@ export function ExperimentsPage() {
         )}
         {view === 'annotate' && (
           <div className="workspace-column">
-            <div className="scenario-filter-bar" role="group" aria-label="盲标模式切换">
+            <div className="scenario-filter-bar" role="group" aria-label="标注方式切换">
               <button type="button" className={`filter-chip ${reviewMode === 'multi' ? 'is-active' : ''}`}
-                onClick={() => setReviewMode('multi')}>多人独立盲标与仲裁 (G03)</button>
+                onClick={() => setReviewMode('multi')}>多人核对与仲裁</button>
               <button type="button" className={`filter-chip ${reviewMode === 'single' ? 'is-active' : ''}`}
-                onClick={() => setReviewMode('single')}>单人快速参考标注</button>
+                onClick={() => setReviewMode('single')}>单人快速填写</button>
             </div>
             {reviewMode === 'multi'
               ? <MultiRaterPanel requestedScenario={requestedScenario} onChanged={evaluate.reset} />

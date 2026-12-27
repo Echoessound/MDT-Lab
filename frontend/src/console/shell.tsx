@@ -27,7 +27,7 @@ function WorkspaceNav({ active, onNavigate }: { active: string; onNavigate?: () 
 function Brand() {
   return <Link className="console-brand" to="/" aria-label="MDT 医疗协同工作台首页">
     <span className="console-brand-symbol"><Icon name="pulse" size={21} /></span>
-    <span className="console-brand-text"><strong>MDT 协同台</strong><small>多学科智能决策</small></span>
+    <span className="console-brand-text"><strong>MDT 协同台</strong><small>多学科病例研判</small></span>
   </Link>;
 }
 

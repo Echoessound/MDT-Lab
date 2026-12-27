@@ -7,7 +7,7 @@ import { configurationFrom, ConnectionFields, draftFrom, sameDraft, type Connect
 import type { AgentModelStatus, ModelProfile, ModelStatus, Role } from './schemas';
 
 export type ModelScope = Role | 'default';
-export function scopeName(scope: ModelScope) { return scope === 'default' ? '共享默认' : roleNames[scope]; }
+export function scopeName(scope: ModelScope) { return scope === 'default' ? '统一默认' : roleNames[scope]; }
 
 type ProfileDraft = { name: string; connection: ConnectionDraft };
 type ScopePrompt = { scope: ModelScope; target?: ModelProfile; name: string; archived?: string };
@@ -35,7 +35,7 @@ export function ModelProfiles({ scope, status, shared, agents, dirtyConnection, 
   const local = scope === 'default' || ('overridden' in status && !!status.overridden);
   const direct = status.configured && !status.profile_id;
   const bindings = (id: string) => [
-    ...(shared.profile_id === id ? ['共享默认'] : []),
+    ...(shared.profile_id === id ? ['统一默认'] : []),
     ...agents.filter(item => item.overridden && item.profile_id === id).map(item => roleNames[item.agent_id]),
   ];
   const dropDraft = (id: string) => setDrafts(old => {

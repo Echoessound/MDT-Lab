@@ -119,6 +119,7 @@
 .workspace-page .workspace-advanced { margin: 0; }
 .workspace-advanced summary, .workspace-report-opinion summary { cursor: pointer; font-size: 0.75rem; }
 .workspace-advanced select { margin-top: 0.5rem; }
+details.panel.workspace-advanced > .panel { border: 0; box-shadow: none; padding: 0.75rem 0 0 !important; background: transparent; }
 
 /* Authentic iOS Segmented Control — Concentric Radii (12px outer - 3px pad = 9px inner) & Transform-Only Glider */
 .workspace-views {

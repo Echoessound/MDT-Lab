@@ -493,25 +493,28 @@ export function MultiRaterPanel({ requestedScenario = '', onChanged }: { request
     <div className="workspace-column">
       <div className="panel panel-compact">
         <div className="workspace-section-heading heading-flush">
-          <div className="scenario-filter-bar" role="tablist" aria-label="多人盲标与仲裁阶段">
+          <div className="scenario-filter-bar" role="tablist" aria-label="多人标注与仲裁阶段">
             <button type="button" className={`filter-chip ${subView === 'blind' ? 'is-active' : ''}`}
-              onClick={() => setSubView('blind')}>1. 独立盲标录入</button>
+              onClick={() => setSubView('blind')}>1. 填写我的判断</button>
             <button type="button" disabled={Boolean(assignment) || readingFile || Boolean(fileError)} className={`filter-chip ${subView === 'agreement' ? 'is-active' : ''}`}
-              onClick={() => setSubView('agreement')}>2. 一致性统计 (Cohen&apos;s κ)</button>
+              onClick={() => setSubView('agreement')}>2. 查看多人一致率</button>
             <button type="button" disabled={Boolean(assignment) || readingFile || Boolean(fileError)} className={`filter-chip ${subView === 'adjudicate' ? 'is-active' : ''}`}
-              onClick={() => setSubView('adjudicate')}>3. 争议仲裁定稿</button>
+              onClick={() => setSubView('adjudicate')}>3. 裁决分歧项</button>
           </div>
-          {!assignment && !readingFile && !fileError && <div className="button-group">
-            <a className="button secondary" href="/api/v2/review-panel/export/annotations.jsonl">
-              <Icon name="download" size={14} />annotations.jsonl
-            </a>
-            <a className="button secondary" href="/api/v2/review-panel/export/adjudication.jsonl">
-              <Icon name="download" size={14} />adjudication.jsonl
-            </a>
-            <a className="button secondary" href="/api/v2/review-panel/export/consensus.jsonl">
-              <Icon name="download" size={14} />consensus.jsonl
-            </a>
-          </div>}
+          {!assignment && !readingFile && !fileError && <details className="workspace-advanced">
+            <summary>导出 JSONL 原始标注文件</summary>
+            <div className="button-group">
+              <a className="button secondary" href="/api/v2/review-panel/export/annotations.jsonl">
+                <Icon name="download" size={14} />单人标注
+              </a>
+              <a className="button secondary" href="/api/v2/review-panel/export/adjudication.jsonl">
+                <Icon name="download" size={14} />仲裁记录
+              </a>
+              <a className="button secondary" href="/api/v2/review-panel/export/consensus.jsonl">
+                <Icon name="download" size={14} />最终共识
+              </a>
+            </div>
+          </details>}
         </div>
       </div>
 

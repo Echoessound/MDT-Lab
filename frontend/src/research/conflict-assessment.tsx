@@ -45,14 +45,14 @@ export function ConflictAssessmentControl({
   return (
     <fieldset className="blind-roles">
       <legend>
-        同日 / 来源冲突判定
-        {required && mode === 'unassessed' && <span className="pill status-warning">需明确冲突结论</span>}
+        资料之间是否存在矛盾？
+        {required && mode === 'unassessed' && <span className="pill status-warning">请选择是否存在矛盾</span>}
       </legend>
-      <div className="scenario-filter-bar" role="group" aria-label="冲突判定状态">
+      <div className="scenario-filter-bar" role="group" aria-label="资料矛盾判断">
         {([
-          ['unassessed', '未评'],
-          ['none', '无冲突'],
-          ['present', '有冲突'],
+          ['unassessed', '暂不判断'],
+          ['none', '确认无矛盾'],
+          ['present', '存在矛盾'],
         ] as const).map(([key, label]) => (
           <button
             key={key}
@@ -71,7 +71,7 @@ export function ConflictAssessmentControl({
           {availableEvidenceIds.length > 0 && (
             <div className="research-form-row">
               <label>
-                冲突证据 A
+                互相矛盾的记录 1
                 <select value={pairA} disabled={disabled} onChange={e => setPairA(e.target.value)}>
                   <option value="">选择证据</option>
                   {availableEvidenceIds.map(eid => {
@@ -81,7 +81,7 @@ export function ConflictAssessmentControl({
                 </select>
               </label>
               <label>
-                冲突证据 B
+                互相矛盾的记录 2
                 <select value={pairB} disabled={disabled} onChange={e => setPairB(e.target.value)}>
                   <option value="">选择证据</option>
                   {availableEvidenceIds.map(eid => {
@@ -100,7 +100,7 @@ export function ConflictAssessmentControl({
                   setPairB('');
                 }}
               >
-                添加冲突对
+                添加这组矛盾
               </button>
             </div>
           )}

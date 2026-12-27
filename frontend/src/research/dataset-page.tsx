@@ -36,8 +36,8 @@ function BatchCases({ record, linked = false }: { record: ImportBatch | ImportPr
         <small><code>{item.case_id}</code> · {caseKindName[item.case_kind]}</small>
       </div>
       <div className="table-quick-links">
-        <span>{item.event_count} 条事件</span>
-        {linked && <Link className="text-link" to={`/research/cases/${encodeURIComponent(item.case_id)}?view=workflow`}>智能流程与影像 <Icon name="arrow" size={13} /></Link>}
+        <span>{item.event_count} 条记录</span>
+        {linked && <Link className="text-link" to={`/research/cases/${encodeURIComponent(item.case_id)}?view=workflow`}>完备度与影像 <Icon name="arrow" size={13} /></Link>}
       </div>
     </div>)}
   </div>;
@@ -49,7 +49,7 @@ function BatchHistory({ batches }: { batches: ImportBatch[] }) {
   const matches = batches.filter(batch => [batch.source_name, batch.batch_id, batch.artifact_name, ...batch.cases.map(item => item.case_id)]
     .some(value => value.toLowerCase().includes(query)));
   return <section className="panel dataset-history">
-    <div className="dataset-section-heading"><h2>批次历史 <span className="count">{batches.length}</span></h2>
+    <div className="dataset-section-heading"><h2>已导入记录 <span className="count">{batches.length}</span></h2>
       {batches.length > 0 && <input className="dataset-search" type="search" aria-label="筛选导入批次" placeholder="搜索来源、批次或病例 ID" value={filter} onChange={event => setFilter(event.target.value)} />}
     </div>
     {matches.map(batch => <details className="dataset-batch" key={batch.batch_id}>
@@ -165,26 +165,26 @@ export function DatasetPage() {
     returnToSource();
   };
   return <div className="research-page page-enter dataset-console">
-    <header className="page-heading"><div><h1>数据集导入</h1><p>Synthea · TCIA · TCGA · 研究 JSON（SHA-256 核验与时序隔离）</p></div>
+    <header className="page-heading"><div><h1>导入病例数据</h1><p>从公开医学队列或本地文件导入病例，系统会自动整理时间顺序并校验完整性</p></div>
       <div className="button-group">
-        <a className="button secondary" href="/api/v2/datasets/records/export.json" download><Icon name="download" size={15} />登记清单</a>
-        <a className="button secondary" href="/api/v2/datasets/template?source=tcga_cbioportal_tsv" download><Icon name="download" size={15} />TCGA 模板</a>
-        <a className="button secondary" href="/api/v2/datasets/template" download><Icon name="download" size={15} />JSON 模板</a>
+        <a className="button secondary" href="/api/v2/datasets/records/export.json" download><Icon name="download" size={15} />导出登记清单</a>
+        <a className="button secondary" href="/api/v2/datasets/template?source=tcga_cbioportal_tsv" download><Icon name="download" size={15} />下载 TCGA 模板</a>
+        <a className="button secondary" href="/api/v2/datasets/template" download><Icon name="download" size={15} />下载 JSON 模板</a>
       </div>
     </header>
     <div className="dataset-source-grid" hidden={!!preview || !!imported}>
-      <section className="panel"><h2>新建导入</h2>
+      <section className="panel"><h2>选择数据源</h2>
         <form className="research-form dataset-form" onSubmit={event => { event.preventDefault(); if (!busy) load.mutate(); }}>
           <div className="dataset-input-pair">
             <label>数据来源<select ref={sourceSelect} value={source} disabled={busy} onChange={event => {
               const next = event.target.value;
               setSource(next); setFile(undefined); setMethod(catalog.data.sources.find(item => item.source === next)?.download_url ? 'online' : 'file'); load.reset();
             }}>{catalog.data.sources.map(item => <option key={item.source} value={item.source}>{item.name} · {item.format}</option>)}</select></label>
-            <label>病例数上限<input type="number" min={1} max={50} step={1} required value={limitText} disabled={busy} onChange={event => { setLimitText(event.target.value); load.reset(); }} /></label>
+            <label>每次最多导入几例<input type="number" min={1} max={50} step={1} required value={limitText} disabled={busy} onChange={event => { setLimitText(event.target.value); load.reset(); }} /></label>
           </div>
           {selected.download_url && <fieldset className="dataset-method"><legend>获取方式</legend>
-            <label><input type="radio" name="dataset-method" checked={fromWeb} disabled={busy} onChange={() => { setMethod('online'); load.reset(); }} />连接官方数据源</label>
-            <label><input type="radio" name="dataset-method" checked={!fromWeb} disabled={busy} onChange={() => { setMethod('file'); load.reset(); }} />本地文件</label>
+            <label><input type="radio" name="dataset-method" checked={fromWeb} disabled={busy} onChange={() => { setMethod('online'); load.reset(); }} />从官方源在线获取</label>
+            <label><input type="radio" name="dataset-method" checked={!fromWeb} disabled={busy} onChange={() => { setMethod('file'); load.reset(); }} />上传本地文件</label>
           </fieldset>}
           <div hidden={fromWeb}>
             <label>上传文件 · {selected.format}，最大 {formatBytes(maxBytes)}
@@ -193,8 +193,8 @@ export function DatasetPage() {
           </div>
           <InlineError error={load.error} />
           <div className="dataset-actions"><button className="button primary" disabled={busy || !limitValid || (!fromWeb && !file)}>
-            <Icon name={fromWeb ? 'network' : 'file'} size={16} />{load.isPending ? (fromWeb ? '正在连接并预检…' : '正在预检…') : '开始预检'}
-          </button><small>{fromWeb ? selected.filename : '仅支持所选来源对应的文件格式。'}</small></div>
+            <Icon name={fromWeb ? 'network' : 'file'} size={16} />{load.isPending ? (fromWeb ? '正在读取并检查…' : '正在检查数据…') : '检查数据并预览'}
+          </button><small>{fromWeb ? selected.filename : '请选择上方数据源对应的文件格式。'}</small></div>
         </form>
       </section>
       <aside className="panel dataset-source-info"><h2>来源说明</h2><h3>{selected.name}</h3><p>{selected.description}</p>

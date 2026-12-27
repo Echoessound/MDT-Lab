@@ -7,15 +7,15 @@ export type Destination = {
 
 export const destinations: Destination[] = [
   { label: '病例库', href: '/', icon: 'grid', group: '工作区' },
-  { label: '运行', href: '/research/runs', icon: 'history', group: '工作区' },
-  { label: '协同拓扑', href: '/research/agents', icon: 'network', group: '工作区' },
-  { label: 'DAG 编排', href: '/research/orchestration', icon: 'route', group: '工作区' },
-  { label: '实验与盲标', href: '/research/experiments', icon: 'route', group: '工作区' },
-  { label: '数据集', href: '/research/datasets', icon: 'database', group: '管理' },
-  { label: '模型', href: '/settings/models', icon: 'settings', group: '管理' },
+  { label: '审阅记录', href: '/research/runs', icon: 'history', group: '工作区' },
+  { label: '会诊看板', href: '/research/agents', icon: 'network', group: '工作区' },
+  { label: '自定义流程', href: '/research/orchestration', icon: 'route', group: '工作区' },
+  { label: '对比实验', href: '/research/experiments', icon: 'route', group: '工作区' },
+  { label: '导入数据', href: '/research/datasets', icon: 'database', group: '管理' },
+  { label: '模型配置', href: '/settings/models', icon: 'settings', group: '管理' },
 ];
 
-export const help = { label: '架构导览', href: '/roadmap', icon: 'book' };
+export const help = { label: '使用指南', href: '/roadmap', icon: 'book' };
 
 export function locationContext(path: string) {
   const [, first, second, third, fourth] = path.split('/');
@@ -23,7 +23,7 @@ export function locationContext(path: string) {
     return { section: destinations[0], detail: third };
   }
   if (first === 'research' && second === 'runs' && third) {
-    return { section: destinations[1], detail: fourth === 'report' ? '运行报告' : '运行详情' };
+    return { section: destinations[1], detail: fourth === 'report' ? '会诊报告' : '运行详情' };
   }
   if (['legacy', 'cases', 'runs'].includes(first)) {
     return { section: { label: '旧版工作台', href: '/legacy' }, detail: '' };
@@ -38,11 +38,11 @@ type SearchCase = { case_id: string; title: string };
 type SearchRun = { run_id: string; case_id: string; case_version: number };
 
 export const quickActions: JumpItem[] = [
-  { label: '多人独立盲标与争议仲裁', detail: '快捷操作 · 实验与盲标', href: '/research/experiments?view=annotate', icon: 'check' },
-  { label: '打开自定义 Agent 与 DAG 编排工作站', detail: '快捷操作 · 可视化节点编排与产物预览', href: '/research/orchestration', icon: 'route' },
-  { label: '运行 8 组基线与消融评测', detail: '快捷操作 · 配对统计与 LaTeX 导出', href: '/research/experiments', icon: 'route' },
-  { label: '导入外部临床队列 (TCIA / TCGA / Synthea)', detail: '快捷操作 · 数据预检与落库', href: '/research/datasets', icon: 'database' },
-  { label: '切换命名大模型连接方案', detail: '快捷操作 · 共享与专科绑定', href: '/settings/models', icon: 'settings' },
+  { label: '填写人工参考答案（盲标）', detail: '快捷操作 · 人工评估与分歧裁决', href: '/research/experiments?view=annotate', icon: 'check' },
+  { label: '设计自定义会诊流程', detail: '快捷操作 · 按需增删科室与流程步骤', href: '/research/orchestration', icon: 'route' },
+  { label: '运行方法对比与统计分析', detail: '快捷操作 · 对比 8 种分析方案与导出表格', href: '/research/experiments', icon: 'route' },
+  { label: '导入患者资料与外部数据集', detail: '快捷操作 · 检验数据完整性并入库', href: '/research/datasets', icon: 'database' },
+  { label: '切换 AI 大模型连接方案', detail: '快捷操作 · 为各科室指定不同模型', href: '/settings/models', icon: 'settings' },
 ];
 
 export function jumpResults(raw: string, cases: SearchCase[], runs: SearchRun[]): JumpItem[] {

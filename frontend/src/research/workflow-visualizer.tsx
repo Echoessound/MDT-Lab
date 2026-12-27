@@ -314,46 +314,49 @@ export function AutomatedWorkflowBlueprint({
       )}
 
       {plan.completeness.post_inference_missing.length > 0 && (
-        <p className="subtle-note">当前证据仍不足以确认{plan.completeness.post_inference_missing_labels.join('、')}。请核对该截点已有的来源记录。</p>
+        <p className="subtle-note">现有记录尚不足以确认{plan.completeness.post_inference_missing_labels.join('、')}，建议结合下方检查详情核对。</p>
       )}
 
-      <div className="workflow-dag-grid" aria-label="自动化工作流六阶拓扑">
-        {plan.workflow_stages.map(stage => (
-          <div key={stage.stage_id} className={`workflow-dag-node status-${stage.status}`}>
-            <div className="dag-node-top">
-              <span className="dag-step-num">0{stage.step_number}</span>
-              <strong>{stage.title}</strong>
-              <span className="dag-status-tag">
-                {{ active: '已纳入计划', recommended: '按需', skipped: '跳过' }[stage.status]}
-              </span>
-            </div>
-            <p>{stage.description}</p>
-          </div>
-        ))}
-      </div>
-
-      <div className="specialist-task-cards">
-        <h3>建议的任务分工（{plan.selected_agents.length} 个专科）</h3>
-        <div className="specialist-task-grid">
-          {plan.specialist_plan.map(spec => (
-            <div key={spec.agent_id} className={`specialist-task-card ${spec.selected ? 'is-selected' : 'is-skipped'}`}>
-              <div className="specialist-card-head">
-                <strong>{spec.agent_label}</strong>
-                <div className="badge-row">
-                  {spec.utility_score !== undefined && (
-                    <span className="pill outline">效用 {spec.utility_score.toFixed(2)}</span>
-                  )}
-                  <span className={`pill ${spec.selected ? 'soft' : 'outline'}`}>{spec.routing_type}</span>
-                </div>
+      <details className="workspace-advanced">
+        <summary>查看六步处理流程与各科室任务分工（{plan.selected_agents.length} 个参与科室）</summary>
+        <div className="workflow-dag-grid" aria-label="自动化工作流六阶拓扑">
+          {plan.workflow_stages.map(stage => (
+            <div key={stage.stage_id} className={`workflow-dag-node status-${stage.status}`}>
+              <div className="dag-node-top">
+                <span className="dag-step-num">0{stage.step_number}</span>
+                <strong>{stage.title}</strong>
+                <span className="dag-status-tag">
+                  {{ active: '已启用', recommended: '按需', skipped: '跳过' }[stage.status]}
+                </span>
               </div>
-              <p className="specialist-focus">{spec.focus}</p>
-              <ul>
-                {spec.clinical_tasks.map((task, idx) => <li key={idx}>{task}</li>)}
-              </ul>
+              <p>{stage.description}</p>
             </div>
           ))}
         </div>
-      </div>
+
+        <div className="specialist-task-cards">
+          <h3>建议的科室分工（{plan.selected_agents.length} 个科室）</h3>
+          <div className="specialist-task-grid">
+            {plan.specialist_plan.map(spec => (
+              <div key={spec.agent_id} className={`specialist-task-card ${spec.selected ? 'is-selected' : 'is-skipped'}`}>
+                <div className="specialist-card-head">
+                  <strong>{spec.agent_label}</strong>
+                  <div className="badge-row">
+                    {spec.utility_score !== undefined && (
+                      <span className="pill outline">关联度 {spec.utility_score.toFixed(2)}</span>
+                    )}
+                    <span className={`pill ${spec.selected ? 'soft' : 'outline'}`}>{spec.routing_type}</span>
+                  </div>
+                </div>
+                <p className="specialist-focus">{spec.focus}</p>
+                <ul>
+                  {spec.clinical_tasks.map((task, idx) => <li key={idx}>{task}</li>)}
+                </ul>
+              </div>
+            ))}
+          </div>
+        </div>
+      </details>
     </section>
   );
 }
@@ -363,24 +366,24 @@ export function AblationExperimentMatrix({ matrix }: { matrix: AblationMatrix })
     <section className="panel workflow-card" aria-label="基线方法组与单因素消融实验矩阵">
       <div className="workspace-section-heading">
         <div>
-          <h2>规则仿真方法对照</h2>
-          <p className="muted">相对多数聚合 · 平票暂缓 · B2/B3 同轨迹</p>
+          <h2>不同分析方案结论对照</h2>
+          <p className="muted">对比 8 种规则方案在当前时间点给出的判断差异</p>
         </div>
-        <span className="pill soft">B3 {matrix.routed_total_calls} vs A3 {matrix.fixed_total_calls} 次（↓ {matrix.call_saving_pct}%）</span>
+        <span className="pill soft">按事件选科 {matrix.routed_total_calls} 次 vs 全员 {matrix.fixed_total_calls} 次（省 {matrix.call_saving_pct}%）</span>
       </div>
 
       <div className="workspace-table-scroll">
         <table className="workspace-table ablation-table">
           <thead>
             <tr>
-              <th>实验方法组 / 消融配置</th>
-              <th>审阅角色</th>
-              <th>规则调用 / 失败</th>
-              <th>协商轮次</th>
-              <th>有效意见聚合</th>
-              <th>方法结论</th>
-              <th>待补 / 冲突</th>
-              <th>比较条件</th>
+              <th>分析方案</th>
+              <th>参与角色</th>
+              <th>调用 / 失败</th>
+              <th>讨论轮次</th>
+              <th>初步汇聚</th>
+              <th>最终结论</th>
+              <th>缺口 / 分歧</th>
+              <th>主要特点</th>
             </tr>
           </thead>
           <tbody>
@@ -497,9 +500,17 @@ export function CaseWorkflowAndImagingSection({
         isLatestVersion={isLatestVersion}
         onEnriched={onEnriched}
       />
-      {dynamicsQuery.data && <LongitudinalDynamicsSection dynamics={dynamicsQuery.data} />}
       <MedicalImagingWorkbench imaging={imagingQuery.data} allowUpload={isLatestVersion} />
-      <AblationExperimentMatrix matrix={ablationQuery.data} />
+      {dynamicsQuery.data && (
+        <details className="panel workspace-advanced">
+          <summary>查看全病程各时间点分析轨迹对比（{dynamicsQuery.data.checkpoints.length} 个时间点）</summary>
+          <LongitudinalDynamicsSection dynamics={dynamicsQuery.data} />
+        </details>
+      )}
+      <details className="panel workspace-advanced">
+        <summary>查看 8 种对照方案在当前时间点的结果差异</summary>
+        <AblationExperimentMatrix matrix={ablationQuery.data} />
+      </details>
     </div>
   );
 }

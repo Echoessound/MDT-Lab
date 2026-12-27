@@ -74,21 +74,21 @@ function RegistryRows({ items, details, runs }: { items: CaseIndexItem[]; detail
             </div>
           ) : (
             <div className="case-progress-cell">
-              <span className="pill outline">待运行</span>
+              <span className="pill outline">尚未分析</span>
               {detail && <small>{caseBaselineHint(detail)}</small>}
             </div>
           )}
         </td>
         <td>
           <div className="table-quick-links">
-            <Link className="text-link" to={casePath(item.case_id)} state={{ librarySearch: search }}>审阅</Link>
-            <Link className="text-link" to={`${casePath(item.case_id)}?view=workflow`} state={{ librarySearch: search }}>流程</Link>
+            <Link className="text-link" to={casePath(item.case_id)} state={{ librarySearch: search }}>进入会诊</Link>
+            <Link className="text-link" to={`${casePath(item.case_id)}?view=workflow`} state={{ librarySearch: search }}>资料概况</Link>
             {last && (
               <Link
                 className="text-link"
                 to={`/research/experiments?view=annotate&scenario=${encodeURIComponent(`${item.case_id}:v${item.version}:${last.event_id}`)}`}
               >
-                盲标
+                人工标注
               </Link>
             )}
           </div>
@@ -101,7 +101,7 @@ function RegistryRows({ items, details, runs }: { items: CaseIndexItem[]; detail
 function RecentRuns() {
   const runs = useQuery({ queryKey: researchKeys.runs, queryFn: researchApi.runs, refetchInterval: 5000 });
   return <section className="panel workspace-recent" aria-labelledby="recent-runs-title">
-    <div className="workspace-section-heading"><h2 id="recent-runs-title">最近协同运行</h2><Link className="text-link" to="/research/runs">全部记录 <Icon name="arrow" size={14} /></Link></div>
+    <div className="workspace-section-heading"><h2 id="recent-runs-title">最近会诊记录</h2><Link className="text-link" to="/research/runs">全部记录 <Icon name="arrow" size={14} /></Link></div>
     {runs.isPending ? <Loading /> : runs.isError ? <InlineError error={runs.error} /> : runs.data.length === 0 ?
       <p className="workspace-empty">暂无协同运行记录</p> : <ul className="workspace-recent-list">
         {runs.data.slice(0, 4).map(run => <li key={run.run_id}>
@@ -139,32 +139,40 @@ export function ResearchHome() {
 
   const pipelineSteps = [
     {
-      step: '01 队列',
-      title: `${cases.data.length} 例 / ${totalCutoffs} 截点`,
-      status: '已载入',
+      step: '第一步 · 准备病例',
+      title: `共 ${cases.data.length} 份病例`,
+      desc: `已整理 ${totalCutoffs} 个随访时间点，支持导入更多公开数据集`,
+      status: '就绪',
       href: '/research/datasets',
-      cta: '导入',
+      cta: '去导入数据',
+      isNext: false,
     },
     {
-      step: '02 截点',
-      title: activeRuns > 0 ? `${activeRuns} 运行中` : `${totalRuns} 次运行`,
-      status: activeRuns > 0 ? '执行中' : '就绪',
+      step: '第二步 · 发起会诊',
+      title: activeRuns > 0 ? `${activeRuns} 项正在分析` : `${totalRuns} 次分析记录`,
+      desc: '选择任意随访时间点，让多科室 AI 只基于当时可见资料进行讨论',
+      status: activeRuns > 0 ? '执行中' : '核心步骤',
       href: firstCaseHref,
-      cta: '审阅',
+      cta: '打开首份病例',
+      isNext: true,
     },
     {
-      step: '03 盲标',
-      title: ag ? `${ag.multi_rated_scenarios} 双标 · ${ag.unadjudicated_disputes} 待仲裁` : '多人独立盲标',
-      status: ag && ag.unadjudicated_disputes > 0 ? '待仲裁' : 'G03',
+      step: '第三步 · 人工标注',
+      title: ag ? `${ag.multi_rated_scenarios} 条已核对 · ${ag.unadjudicated_disputes} 条待裁决` : '填写人工参考答案',
+      desc: '由研究人员独立填写标准结论，并对多人意见不一致的条目进行裁决',
+      status: ag && ag.unadjudicated_disputes > 0 ? '待裁决' : '参考标准',
       href: '/research/experiments?view=annotate',
-      cta: '盲标',
+      cta: '填写参考答案',
+      isNext: false,
     },
     {
-      step: '04 消融',
-      title: 'B0–B3 · A1–A4',
-      status: '配对',
+      step: '第四步 · 方法对比',
+      title: '8 种方案评测',
+      desc: '批量对比不同分析策略的准确率与安全表现，一键导出汇总结果表',
+      status: '实验汇总',
       href: '/research/experiments',
-      cta: '评测',
+      cta: '查看对比结果',
+      isNext: false,
     },
   ];
 
@@ -172,22 +180,27 @@ export function ResearchHome() {
     <header className="workspace-heading">
       <div>
         <h1>病例工作台</h1>
-        <p>{cases.data.length} 例 · {activeRuns > 0 ? `${activeRuns} 运行中` : `${totalRuns} 次运行`} · <Link className="text-link" to="/roadmap">架构导览</Link></p>
+        <p>共 {cases.data.length} 份病例 · {activeRuns > 0 ? `${activeRuns} 项分析中` : `已完成 ${totalRuns} 次会诊`} · <Link className="text-link" to="/roadmap">新手不知道从哪开始？看使用指南</Link></p>
       </div>
       <div className="button-group">
-        <Link className="button secondary" to="/research/experiments"><Icon name="route" size={16} />实验与盲标</Link>
-        <Link className="button primary" to="/research/datasets"><Icon name="download" size={16} />导入病例</Link>
+        <Link className="button secondary" to="/research/experiments"><Icon name="route" size={16} />对比实验</Link>
+        <Link className="button primary" to="/research/datasets"><Icon name="download" size={16} />导入数据</Link>
       </div>
     </header>
-    <section className="panel research-pipeline-panel" aria-label="四步科研闭环">
+    <section className="panel research-pipeline-panel" aria-label="快速开始四步流程">
+      <div className="workspace-section-heading">
+        <h2>快速开始 · 四步完成研究流程</h2>
+        <Link className="text-link" to="/roadmap">查看使用指南 <Icon name="arrow" size={14} /></Link>
+      </div>
       <div className="research-pipeline-strip">
         {pipelineSteps.map(item => (
-          <Link key={item.step} to={item.href} className="pipeline-step-card">
+          <Link key={item.step} to={item.href} className={`pipeline-step-card ${item.isNext ? 'is-next' : ''}`}>
             <div className="pipeline-step-top">
               <span className="dag-step-num">{item.step}</span>
               <span className="pill outline">{item.status}</span>
             </div>
             <strong className="workspace-number">{item.title}</strong>
+            <p>{item.desc}</p>
             <span className="pipeline-step-cta">{item.cta} <Icon name="arrow" size={12} /></span>
           </Link>
         ))}
@@ -224,13 +237,13 @@ export function ResearchHistoryPage() {
   });
   const page = pageSlice(matches, Number(params.get('page')));
   return <div className="page-enter research-page workspace-page">
-    <header className="workspace-heading"><div><h1>协同运行历史记录</h1><p>最近 {query.data.length} 次运行 · {query.data.filter(run => !terminal(run.status)).length} 次正在执行</p></div><Link className="button primary" to="/">选择病例发起运行 <Icon name="arrow" size={15} /></Link></header>
+    <header className="workspace-heading"><div><h1>审阅记录</h1><p>共保存 {query.data.length} 次分析 · {query.data.filter(run => !terminal(run.status)).length} 次正在运行</p></div><Link className="button primary" to="/">挑选病例发起会诊 <Icon name="arrow" size={15} /></Link></header>
     <section className="panel workspace-registry" aria-label="运行队列"><div className="workspace-toolbar">
-      <label className="workspace-search"><span className="sr-only">查找运行</span><input type="search" placeholder="搜索运行编号、病例编号或触发事件编号…" value={keyword} onChange={event => update({ q: event.target.value, page: '' })} /></label>
+      <label className="workspace-search"><span className="sr-only">查找运行</span><input type="search" placeholder="搜索记录编号、病例编号或时间点…" value={keyword} onChange={event => update({ q: event.target.value, page: '' })} /></label>
       <select aria-label="运行状态" value={status} onChange={event => update({ status: event.target.value, page: '' })}>{Object.entries(stateFilters).map(([value, name]) => <option value={value} key={value}>{name}</option>)}</select>
-      <select aria-label="运行模式" value={mode} onChange={event => update({ mode: event.target.value, page: '' })}><option value="">全部执行模式</option><option value="mock">本地规则仿真</option><option value="llm">大模型智能推演</option></select>
+      <select aria-label="运行方式" value={mode} onChange={event => update({ mode: event.target.value, page: '' })}><option value="">全部运行方式</option><option value="mock">本地模拟（免密钥）</option><option value="llm">大模型分析</option></select>
     </div>
-    {matches.length ? <div className="workspace-table-scroll"><table className="workspace-table runs-register"><caption className="sr-only">运行结果</caption><thead><tr><th>运行编号 / 关联病例</th><th>锁定触发截点</th><th>执行模式与路由</th><th>运行状态</th><th>创建时间</th><th>操作与报告</th></tr></thead><tbody>
+    {matches.length ? <div className="workspace-table-scroll"><table className="workspace-table runs-register"><caption className="sr-only">运行结果</caption><thead><tr><th>记录编号 / 关联病例</th><th>选定时间点</th><th>运行方式与科室分工</th><th>状态</th><th>创建时间</th><th>查看</th></tr></thead><tbody>
       {page.rows.map(run => <tr key={run.run_id}>
         <td><Link className="workspace-row-title" state={{ historySearch }} to={runPath(run.run_id)}>#{shortId(run.run_id)}</Link><code>{run.case_id} · v{run.case_version}</code></td>
         <td><code>{run.trigger_event_id}</code></td>
@@ -239,12 +252,12 @@ export function ResearchHistoryPage() {
         <td><time dateTime={run.created_at}>{dateTime(run.created_at)}</time></td>
         <td>
           <div className="table-quick-links">
-            <Link to={runPath(run.run_id)} state={{ historySearch }} className="text-link">运行详情</Link>
-            {run.report_ready && <Link to={`${runPath(run.run_id)}/report`} state={{ historySearch }} className="text-link">评议报告</Link>}
+            <Link to={runPath(run.run_id)} state={{ historySearch }} className="text-link">查看过程</Link>
+            {run.report_ready && <Link to={`${runPath(run.run_id)}/report`} state={{ historySearch }} className="text-link">会诊报告</Link>}
           </div>
         </td>
       </tr>)}
-    </tbody></table></div> : <div className="workspace-empty"><p>{query.data.length ? '没有符合筛选条件的运行记录' : '暂无协同运行记录'}</p></div>}
-    <footer className="workspace-list-footer"><span aria-live="polite">共 {matches.length} 次运行</span>{(keyword || status || mode) && <button className="text-link" onClick={() => update({ status: '', q: '', mode: '', page: '' })}>重置筛选</button>}<PageLinks {...page} onPage={next => update({ page: String(next) })} /></footer></section>
+    </tbody></table></div> : <div className="workspace-empty"><p>{query.data.length ? '没有符合筛选条件的审阅记录' : '暂无审阅记录'}</p></div>}
+    <footer className="workspace-list-footer"><span aria-live="polite">共 {matches.length} 条记录</span>{(keyword || status || mode) && <button className="text-link" onClick={() => update({ status: '', q: '', mode: '', page: '' })}>重置筛选</button>}<PageLinks {...page} onPage={next => update({ page: String(next) })} /></footer></section>
   </div>;
 }
