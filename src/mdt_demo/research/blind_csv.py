@@ -81,6 +81,38 @@ class _Input:
         return hashlib.sha256(self.raw).hexdigest()
 
 
+@dataclass(frozen=True)
+class ReviewDigests:
+    """Optional external commitments. Rater digests follow the original file order."""
+
+    tasks: str | None = None
+    raters: tuple[str, ...] = ()
+    adjudication: str | None = None
+
+    def check(self, tasks: _Input, raters: list[_Input], chair: _Input | None) -> None:
+        if self.tasks is not None and tasks.sha256 != self.tasks.lower():
+            raise ValueError("任务原件与独立留存的摘要不符。")
+        if self.raters and (len(self.raters) != len(raters) or any(
+                src.sha256 != expected.lower() for src, expected in zip(raters, self.raters, strict=True))):
+            raise ValueError("初标原件的数量、顺序或摘要不符。")
+        if self.adjudication is not None and (chair is None or chair.sha256 != self.adjudication.lower()):
+            raise ValueError("仲裁原件与独立留存的摘要不符。")
+
+
+class _LayoutError(ValueError):
+    """Expose a safe physical line number independently of the local parser diagnostic."""
+
+    def __init__(self, line: int, message: str):
+        self.line = line
+        super().__init__(message)
+
+
+class _ListError(ValueError):
+    def __init__(self, column: str, message: str):
+        self.column = column
+        super().__init__(message)
+
+
 def _parse_list_cell(raw: str | None, *, allow_comma: bool) -> list[str]:
     text = (raw or "").strip()
     if not text:
@@ -94,6 +126,16 @@ def _parse_list_cell(raw: str | None, *, allow_comma: bool) -> list[str]:
     return _dedup_clean(re.split(pattern, text))
 
 
+def _reference_lists(row: dict[str, str]) -> dict[str, list[str]]:
+    values = {}
+    for key in ("required_agents", "evidence_ids", "missing_fields", "expected_conflicts"):
+        try:
+            values[key] = _parse_list_cell(row[key], allow_comma=key != "expected_conflicts")
+        except ValueError as exc:
+            raise _ListError(key, str(exc)) from None
+    return values
+
+
 def _scenario_identity(scenario_id: str) -> tuple[str, int, str]:
     match = SCENARIO_ID.fullmatch(scenario_id) if isinstance(scenario_id, str) else None
     if not match:
@@ -104,6 +146,7 @@ def _scenario_identity(scenario_id: str) -> tuple[str, int, str]:
 
 def _read_csv_rows(
     source: _Input, required: tuple[str, ...], *, aliases: dict[str, str] | None = None,
+    exact_header: bool = False,
 ) -> Iterator[tuple[int, dict[str, str]]]:
     """Validate column alignment before mapping cells to their field names."""
     aliases = aliases or {}
@@ -112,23 +155,26 @@ def _read_csv_rows(
         try:
             header = [aliases.get(col, col) for col in next(reader, [])]
             if any(not col.strip() for col in header) or len(set(header)) != len(header):
-                raise ValueError(f"{source.name} 表头含空白或重复列。")
+                raise _LayoutError(1, f"{source.name} 表头含空白或重复列。")
             missing = [col for col in required if col not in header]
             if missing:
-                raise ValueError(f"{source.name} 缺少必需列：{', '.join(missing)}")
+                raise _LayoutError(1, f"{source.name} 缺少必需列：{', '.join(missing)}")
+            if exact_header and tuple(header) != required:
+                raise _LayoutError(1, "表头与发放时的空表不一致。")
             for cells in reader:
                 if not cells:
                     continue
                 if len(cells) != len(header):
-                    raise ValueError(
+                    raise _LayoutError(
+                        reader.line_num,
                         f"{source.name} 第 {reader.line_num} 行列数与表头不一致，"
                         f"应为 {len(header)} 列，实际 {len(cells)} 列。"
                     )
                 yield reader.line_num, dict(zip(header, cells, strict=True))
         except csv.Error as exc:
-            raise ValueError(f"{source.name} 第 {reader.line_num} 行 CSV 格式错误：{exc}") from exc
+            raise _LayoutError(reader.line_num, f"{source.name} 第 {reader.line_num} 行 CSV 格式错误：{exc}") from exc
         except UnicodeDecodeError:
-            raise ValueError(f"{source.name} 不是有效的 UTF-8 CSV。") from None
+            raise _LayoutError(0, f"{source.name} 不是有效的 UTF-8 CSV。") from None
 
 
 def load_blind_tasks(tasks_path: Path) -> dict[str, dict]:
@@ -183,15 +229,32 @@ def parse_annotator_csv(
     return _parse_annotator(_Input.read(csv_path), tasks, expected_annotator_id)
 
 
+def _annotator_payload(row: dict[str, str]) -> dict:
+    case_id, version, event_id = _scenario_identity(row["scenario_id"].strip())
+    return {
+        "case_id": case_id, "case_version": version, "trigger_event_id": event_id,
+        "annotator_id": row["annotator_id"].strip(),
+        "protocol_version": row["protocol_version"].strip() or DEFAULT_PROTOCOL_VERSION,
+        "expected_decision": row["expected_decision"].strip(),
+        "rationale": row["rationale"].strip(),
+        "input_sha256": row["input_sha256"].strip() or None,
+        **_reference_lists(row),
+    }
+
+
 def _parse_annotator(
     source: _Input, tasks: dict[str, dict], expected_annotator_id: str | None = None,
+    *, require_return_form: bool = False,
 ) -> list[dict]:
     seen: set[str] = set()
     rater_id: str | None = expected_annotator_id.strip() if expected_annotator_id else None
     records: list[dict] = []
 
-    for row_idx, row in _read_csv_rows(source, BLANK_COLUMNS):
+    assigned = iter(tasks)
+    for row_idx, row in _read_csv_rows(source, BLANK_COLUMNS, exact_header=require_return_form):
         sid = (row.get("scenario_id") or "").strip()
+        if require_return_form and (sid != next(assigned, None) or not row["rationale"].strip()):
+            raise ValueError(f"初标表第 {row_idx} 行请核对任务顺序和独立判断理由。")
         if not sid:
             raise ValueError(f"{source.name} 第 {row_idx} 行缺少 scenario_id。")
         if sid not in tasks:
@@ -210,22 +273,7 @@ def _parse_annotator(
                 f"{source.name} 第 {row_idx} 行 ({sid}) 的 annotator_id={ann_id!r} 与首行 {rater_id!r} 不一致。"
             )
 
-        case_id, version, event_id = _scenario_identity(sid)
-        proto = (row.get("protocol_version") or "").strip() or DEFAULT_PROTOCOL_VERSION
-        payload = {
-            "case_id": case_id,
-            "case_version": version,
-            "trigger_event_id": event_id,
-            "annotator_id": ann_id,
-            "protocol_version": proto,
-            "expected_decision": (row.get("expected_decision") or "").strip(),
-            "required_agents": _parse_list_cell(row.get("required_agents"), allow_comma=True),
-            "evidence_ids": _parse_list_cell(row.get("evidence_ids"), allow_comma=True),
-            "missing_fields": _parse_list_cell(row.get("missing_fields"), allow_comma=True),
-            "expected_conflicts": _parse_list_cell(row.get("expected_conflicts"), allow_comma=False),
-            "rationale": (row.get("rationale") or "").strip(),
-            "input_sha256": (row.get("input_sha256") or "").strip() or None,
-        }
+        payload = _annotator_payload(row)
         if payload["input_sha256"] is None:
             raise ValueError(f"{source.name} 第 {row_idx} 行 ({sid}) 缺少 input_sha256。")
         try:
@@ -301,10 +349,7 @@ def _parse_adjudication_sheet(
             "adjudicator_id": adj_id,
             "protocol_version": proto,
             "expected_decision": decision,
-            "required_agents": _parse_list_cell(row.get("required_agents"), allow_comma=True),
-            "evidence_ids": _parse_list_cell(row.get("evidence_ids"), allow_comma=True),
-            "missing_fields": _parse_list_cell(row.get("missing_fields"), allow_comma=True),
-            "expected_conflicts": _parse_list_cell(row.get("expected_conflicts"), allow_comma=False),
+            **_reference_lists(row),
             "adjudication_rationale": row["adjudication_rationale"].strip(),
             "input_sha256": fingerprint,
         }
@@ -366,9 +411,10 @@ def build_blind_adjudication_bundle(
     output_dir: Path,
     *,
     adjudication_csv: Path | None = None,
+    expected: ReviewDigests | None = None,
 ) -> dict:
     """Validate dual-rater CSVs, compute agreement, and emit adjudication artifacts."""
-    files, summary = _render_bundle(tasks_path, rater_csvs, output_dir, adjudication_csv)
+    files, summary = _render_bundle(tasks_path, rater_csvs, output_dir, adjudication_csv, expected)
     output_dir.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=output_dir) as tmp:
         staged = Path(tmp)
@@ -378,6 +424,8 @@ def build_blind_adjudication_bundle(
             os.chmod(path, 0o600)
         publish_files(staged, output_dir, _BUNDLE_FILES, withdraw_first="adjudication.jsonl")
 
+    if expected is not None and expected != ReviewDigests():
+        summary["agreement_report_sha256"] = hashlib.sha256(files["agreement_report.json"].encode()).hexdigest()
     return {"output_dir": str(output_dir), **summary}
 
 
@@ -387,9 +435,11 @@ def verify_blind_adjudication_bundle(
     bundle_dir: Path,
     *,
     adjudication_csv: Path | None = None,
+    expected: ReviewDigests | None = None,
 ) -> dict:
     """Rebuild in memory and compare the complete publication, including absent consensus."""
-    _, summary = read_verified_bundle(tasks_path, rater_csvs, bundle_dir, adjudication_csv=adjudication_csv)
+    _, summary = read_verified_bundle(tasks_path, rater_csvs, bundle_dir, adjudication_csv=adjudication_csv,
+                                      expected=expected)
     return summary
 
 
@@ -399,9 +449,10 @@ def read_verified_bundle(
     bundle_dir: Path,
     *,
     adjudication_csv: Path | None = None,
+    expected: ReviewDigests | None = None,
 ) -> tuple[dict[str, str], dict]:
     """Return only the in-memory publication matched against disk, avoiding a second read for G05."""
-    files, summary = _render_bundle(tasks_path, rater_csvs, bundle_dir, adjudication_csv)
+    files, summary = _render_bundle(tasks_path, rater_csvs, bundle_dir, adjudication_csv, expected)
     for name in _BUNDLE_FILES:
         path = bundle_dir / name
         if name not in files:
@@ -418,6 +469,7 @@ def read_verified_bundle(
 
 def _render_bundle(
     tasks_path: Path, rater_csvs: list[Path], output_dir: Path, adjudication_csv: Path | None,
+    expected: ReviewDigests | None = None,
 ) -> tuple[dict[str, str], dict]:
     if len(rater_csvs) < 2:
         raise ValueError("至少需要两份独立盲标 CSV 才能执行一致性评估与仲裁。")
@@ -434,15 +486,20 @@ def _render_bundle(
             raise ValueError("仲裁输出目录与输入文件路径冲突。")
 
     task_input = _Input.read(tasks_path)
+    sources = [_Input.read(path) for path in rater_csvs]
+    chair = _Input.read(adjudication_csv) if adjudication_csv is not None else None
+    if expected is not None:
+        expected.check(task_input, sources, chair)
     tasks = _parse_blind_tasks(task_input)
     submissions_by_scenario: dict[str, dict[str, dict]] = {}
     seen_raters: set[str] = set()
     rater_files: list[dict] = []
     all_submissions: list[dict] = []
 
-    for csv_path in rater_csvs:
-        source = _Input.read(csv_path)
-        records = _parse_annotator(source, tasks)
+    for source in sources:
+        # Pinned returns must still be complete, even if someone supplied the
+        # exact digest of an unfinished sheet. Keep the historical replay path.
+        records = _parse_annotator(source, tasks, require_return_form=bool(expected and expected.raters))
         rater_id = records[0]["annotator_id"]
         if rater_id in seen_raters:
             raise ValueError(f"独立标注人编号重复：{rater_id!r}。")
@@ -458,7 +515,6 @@ def _render_bundle(
             all_submissions.append(rec)
 
     all_submissions.sort(key=lambda item: (item["scenario_id"], item["annotator_id"]))
-    chair = _Input.read(adjudication_csv) if adjudication_csv is not None else None
     adjudications, supplied_contexts = _parse_adjudication_sheet(chair, tasks) if chair else ({}, {})
     protocol = all_submissions[0]["protocol_version"]
     for row in chain(all_submissions, adjudications.values()):

@@ -228,6 +228,8 @@ calibration=outputs/experiments/acrin_unseen_dev_deepseek_calibration_v1/llm_pai
 
 五截点校准包首次生成用 `.venv/bin/python scripts/prepare_acrin_calibration.py --build`。已有包用 `.venv/bin/python scripts/prepare_acrin_calibration.py` 只读核验。按[开发集盲标手册](docs/开发集盲标手册.md#组织者与仲裁人操作)分别发放，收到两份独立初标后核对一致性，必要时请第三人仲裁。归档前用 `scripts/adjudicate_blind_review.py --verify-dir` 逐字节复核整批文件，独立留存报告摘要。复查时加 `--expected-report-sha256` 比对历史轮次。
 
+组织者可在收件时用 `scripts/adjudicate_blind_review.py --check-rater` [逐份检查回填](docs/开发集盲标手册.md#单份初标收件检查)。这一步只读取本批任务和一人的 CSV，返回 3 表示有未填项。两份齐备后，可在初标汇总、仲裁和归档复核时按文件顺序加上各自的 `--expected-rater-sha256` 核对收件原件。
+
 本轮初标或仲裁命令返回 0 且五个截点各有一条共识记录后，沿用上面的两个归档变量执行离线复核和评分。将独立留存的本轮 `agreement_report_sha256` 赋给 shell 变量 `saved_sha256`，**只取消下方对应的一行 `ref` 注释**。先导规划先核对全部四份盲标产物。评分时再按计划核对共识文件和开发归档的顺序及摘要。任一步核对失败都会停止。
 
 ```sh
