@@ -25,7 +25,8 @@ from .llm_benchmark import (
 )
 from .llm_checkpoint import default_request_limit_per_scenario
 from .pilot_budget import balanced_request_bounds
-from .pilot_run_audit import TRIGGERS, cell_counts, project_run, visible_digest
+from .pilot_execution import check_execution, check_trace_execution
+from .pilot_run_audit import BEFORE_HTTP, TRIGGERS, cell_counts, project_run, visible_digest
 from .role_models import BENCHMARK_ROLES
 from .schemas import ResearchCase
 from .temporal_audit import audit_temporal_boundary
@@ -320,19 +321,32 @@ def _verify_trace(trace, tid, archive, matrix, retry_limits):
                 "agent_calls", "llm_calls", "retry_count", "prompt_tokens", "completion_tokens")))):
         raise ValueError("轨迹的截点、专科调用、完成状态或用量与报告不一致。")
     attempts = []
+    not_sent = 0
+    if "execution_plan_sha256" in archive:
+        try:
+            check_trace_execution(archive, trace)
+        except (KeyError, TypeError, AttributeError, IndexError, OverflowError):
+            raise ValueError("执行归档缺少可核对的请求配置或有效意见。") from None
     for call in calls:
         context = call["input"]
         if (any(call[key] != context[key] for key in ("agent_id", "phase"))
                 or any((key in context) != (hints == "on") for key in RULE_HINT_KEYS)):
             raise ValueError("模型输入与归档角色、调用阶段或规则提示设置不符。")
         records = call.get("http_attempts")
+        if call["error_code"] in BEFORE_HTTP:
+            if records != [] or call.get("first_attempt_candidate") is not None:
+                raise ValueError("发送前失败的角色不能有 HTTP 请求或候选意见。")
+            not_sent += 1
+            continue
         if not isinstance(records, list) or not records or any(
                 type(item.get("attempt")) is not int or item["attempt"] != i for i, item in enumerate(records, 1)):
             raise ValueError("模型请求明细缺失或尝试编号不连续。")
+        if "execution_plan_sha256" not in archive and any("request_settings_sha256" in r for r in records):
+            raise ValueError("带请求配置摘要的归档缺少开发执行计划。")
         if call["agent_id"] not in retry_limits or len(records) > 1 + retry_limits[call["agent_id"]]:
             raise ValueError("模型请求次数超出该角色的重试上限。")
         attempts.extend(records)
-    if (len(attempts) != trace["llm_calls"] or len(attempts) - len(calls) != trace["retry_count"]
+    if (len(attempts) != trace["llm_calls"] or len(attempts) - (len(calls) - not_sent) != trace["retry_count"]
             or len(calls) != trace["agent_calls"]):
         raise ValueError("轨迹调用次数与模型请求明细不一致。")
     for side in ("prompt", "completion"):
@@ -515,6 +529,7 @@ def build_pilot_plan(cohort: Path, archives: list[Path], *, planned_scenarios=(6
                      protocol_path: Path | None = None, scope_manifest: Path | None = None,
                      selection_path: Path | None = None, expected_selection_sha256: str | None = None,
                      expected_run_binding_sha256: str | None = None,
+                     expected_execution_plan_sha256: str | None = None,
                      review_tasks_path: Path | None = None, rater_csvs: list[Path] | None = None,
                      adjudication_csv: Path | None = None, expected_report_sha256: str | None = None) -> dict:
     """Recompute pilot resources and paired denominators. This report cannot unlock or execute a test run."""
@@ -525,7 +540,7 @@ def build_pilot_plan(cohort: Path, archives: list[Path], *, planned_scenarios=(6
         raise ValueError("目标半宽应在 0 与 1 之间，请求预算应为非负整数。")
     if (selection_path is None) != (expected_selection_sha256 is None):
         raise ValueError("--selection 与 --expected-selection-sha256 必须同时指定。")
-    if expected_run_binding_sha256 is not None and selection_path is None:
+    if (expected_run_binding_sha256 is not None or expected_execution_plan_sha256 is not None) and selection_path is None:
         raise ValueError("核对运行前摘要须提供 --selection 和选样原件摘要。")
     scope = _development_index(cohort, scope_manifest)
     selection = _dev_selection(selection_path, expected_selection_sha256, scope) if selection_path is not None else None
@@ -572,6 +587,7 @@ def build_pilot_plan(cohort: Path, archives: list[Path], *, planned_scenarios=(6
     raters, adjudicators = set(), set()
     attempts = annotated = audited = prompts_checked = unconfirmed = 0
     run_binding = None
+    execution_sha = None
     selected_usage = None
     for path in archives:
         try:
@@ -580,6 +596,7 @@ def build_pilot_plan(cohort: Path, archives: list[Path], *, planned_scenarios=(6
             # Archive validation can name the offending case. The planner only reports the batch number.
             raise ValueError(f"第 {len(inputs) + 1} 份配对归档校验失败，请核对截点、划分和执行设置。") from None
         _verify_selection(entry["dataset"], archive["matrices"], scope)
+        execution_sha = check_execution(entry, expected_execution_plan_sha256)
         if "dev_selection" in entry["dataset"]:
             if selection is None or len(archives) != 1:
                 raise ValueError("预先绑定选样的开发归档须单独核对，并提供 --selection 和独立留存的摘要。")
@@ -663,6 +680,8 @@ def build_pilot_plan(cohort: Path, archives: list[Path], *, planned_scenarios=(6
     )}
     projections = _projections(planned_scenarios, repeats, len(seen), cumulative, settings, request_budget)
     blockers = []
+    if execution_sha and expected_execution_plan_sha256 is None:
+        blockers.append("execution_plan_not_verified")
     if settings["execution_source"] != "provider_http":
         blockers.append("simulated_or_unknown_source")
     if not scope.holdout_families:
@@ -727,8 +746,13 @@ def build_pilot_plan(cohort: Path, archives: list[Path], *, planned_scenarios=(6
     }
     if selection:
         report["dev_selection"] = run_binding or selection.binding
+    if execution_sha:
+        report["execution_plan_sha256"] = execution_sha
+        report["external_execution_plan_checked"] = expected_execution_plan_sha256 is not None
     if selected_usage is not None:
         report["execution_by_cell"] = selected_usage["execution_by_cell"]
+        if selected_usage.get("failed_before_http"):
+            report["failed_before_http"] = selected_usage["failed_before_http"]
     if annotations_path is not None:
         analysis["implementation_sha256"] = {
             path.name: hashlib.sha256(path.read_bytes()).hexdigest()

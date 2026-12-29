@@ -142,6 +142,14 @@ def role_model_metadata(configs: Mapping[str, RoleModel] | None) -> dict:
     return {"role_models": models, "heterogeneous_roles": any(model != first for model in models.values())}
 
 
+def credentials_absent(text: str, roles: Mapping[str, RoleModel]) -> None:
+    """Reject a configured credential copied into a public field of canonical JSON."""
+    for role in roles.values():
+        key = role.config.api_key
+        if key and key.get_secret_value() and json.dumps(key.get_secret_value(), ensure_ascii=False)[1:-1] in text:
+            raise ValueError("记录中存在不可发布的配置内容。")
+
+
 class RoleLLMDispatcher:
     """Keep per-role credentials local while publishing one meter and log per trajectory."""
 

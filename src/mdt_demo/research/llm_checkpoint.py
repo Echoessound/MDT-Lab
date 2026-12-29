@@ -25,6 +25,23 @@ class BatchPaused(engine.WorkflowCancelled):
     """Stop at a durable boundary; must propagate through engine.execute."""
 
 
+def request_guard(plan):
+    """Compare the outgoing request with the approved role before reserving a slot."""
+    from .pilot_execution import request_digest
+
+    def check(role, settings, schema, prompt_sha, fallback):
+        try:
+            actual = digest([role, settings, digest(schema), prompt_sha])
+            if actual == request_digest(plan, role, fallback):
+                return actual
+        except (ValueError, KeyError, TypeError, AttributeError, OverflowError):
+            pass
+        # Ordinary errors are caught as failed opinions and allow other roles to run.
+        raise BatchPaused("execution_plan_mismatch")
+
+    return check
+
+
 def _now():
     return datetime.now(timezone.utc).isoformat(timespec="milliseconds")
 
@@ -39,13 +56,15 @@ def default_request_limit_per_scenario(settings):
 
 
 def build_plan(dataset, planned, model, repeat_index, script_path):
-    source_files = [Path(mod.__file__) for mod in (
-        acrin_timing, engine, llm_benchmark, provider, provider_config, role_models, schemas, temporal_audit,
-    )] + [Path(__file__), script_path]
-    if "dev_selection" in dataset:
-        from . import pilot_budget, pilot_planning, pilot_run_audit
+    if "execution_controls" in model:
+        from .pilot_execution import IMPLEMENTATION
 
-        source_files.extend(Path(mod.__file__) for mod in (pilot_budget, pilot_planning, pilot_run_audit))
+        root = Path(__file__).resolve().parents[3]
+        if script_path != root / "scripts/run_llm_benchmark.py" or "dev_selection" not in dataset:
+            raise ValueError("开发执行计划须由同一实现从选样原件生成。")
+        fingerprints = {path: hashlib.sha256((root / path).read_bytes()).hexdigest() for path in IMPLEMENTATION}
+    else:
+        fingerprints = _legacy_fingerprints(dataset, script_path)
     try:
         commit = subprocess.run(
             ["git", "-C", str(script_path.parent), "rev-parse", "HEAD"], capture_output=True,
@@ -71,11 +90,20 @@ def build_plan(dataset, planned, model, repeat_index, script_path):
         "protocol_version": "llm-paired-batch-v2", "execution_mode": "llm",
         **model, "repeat_index": repeat_index,
         "dataset": dataset, "scenarios": scenarios, "trajectory_ids": list(TRAJECTORIES),
-        "code_commit": commit, "implementation_sha256": {
-            path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in source_files
-        },
+        "code_commit": commit, "implementation_sha256": fingerprints,
         "runtime": {"python": platform.python_version(), "httpx": version("httpx"), "pydantic": version("pydantic")},
     }, snapshots
+
+
+def _legacy_fingerprints(dataset, script_path):
+    source_files = [Path(mod.__file__) for mod in (
+        acrin_timing, engine, llm_benchmark, provider, provider_config, role_models, schemas, temporal_audit,
+    )] + [Path(__file__), script_path]
+    if "dev_selection" in dataset:
+        from . import pilot_budget, pilot_planning, pilot_run_audit
+
+        source_files.extend(Path(mod.__file__) for mod in (pilot_budget, pilot_planning, pilot_run_audit))
+    return {path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in source_files}
 
 
 def _selection_usage(db, directory, plan):
@@ -109,6 +137,7 @@ def _selection_usage(db, directory, plan):
             status = json.loads(status_path.read_bytes())
             count = status["request_slots_reserved"]
             if (status["plan_sha256"] != digest(plan) or status["max_requests"] != limit
+                    or status.get("execution_plan_sha256") != plan.get("execution_plan_sha256")
                     or type(count) is not int or not 0 <= count <= reserved):
                 raise ValueError
         return reserved
@@ -116,7 +145,7 @@ def _selection_usage(db, directory, plan):
         raise ValueError("开发选样检查点的请求账本不一致，无法续跑。") from None
 
 
-def check_selection_checkpoint(directory: Path, binding: dict, resume: bool):
+def check_selection_checkpoint(directory: Path, binding: dict, resume: bool, *, execution_plan_sha256=None):
     """Reject a mismatched draw or cap before DNS. The writer rechecks under lock."""
     path = directory / CHECKPOINT
     if path.is_symlink() or (directory / ".llm_batch_lock.sqlite3").is_symlink():
@@ -131,6 +160,10 @@ def check_selection_checkpoint(directory: Path, binding: dict, resume: bool):
             (plan, budget), = db.execute("SELECT plan, budget FROM manifest")
             previous = json.loads(plan)
             if digest(previous["dataset"]["dev_selection"]) != digest(binding) or budget != binding["request_limit"]:
+                raise ValueError
+            from .pilot_execution import check_execution
+
+            if check_execution(previous, execution_plan_sha256) != execution_plan_sha256:
                 raise ValueError
             _selection_usage(db, directory, previous)
     except (sqlite3.Error, TypeError, ValueError, KeyError):
@@ -304,6 +337,8 @@ class TrajectoryCheckpoint:
             "trajectories": self.counts(), "max_requests": self.budget,
             "request_slots_reserved": self.used, "attempts_this_invocation": self.executed,
         }
+        if "execution_plan_sha256" in self.plan:
+            payload["execution_plan_sha256"] = self.plan["execution_plan_sha256"]
         _atomic_write_text(self.directory / STATUS, json.dumps(payload, indent=2) + "\n")
 
     def save_matrix(self, sid, matrix):

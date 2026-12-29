@@ -57,6 +57,7 @@ def _implementation(*, pilot=False):
         "engine", "evaluation", "experiments", "schemas", "temporal_audit", "llm_benchmark",
         "datasets", "canonical_rules", "seeds", "consensus_metrics", "workflow_designer",
         "provider", "provider_config", "role_models", "pilot_planning", "pilot_endpoints", "pilot_run_audit",
+        "pilot_execution",
     )]
     paths.append(research.parent / "schemas.py")
     scripts = ["build_repro_pack.py"]
@@ -164,6 +165,10 @@ python3 -I -B -S ../g05-reader.pyz --pack . --expected-reproduce-sha256 "${saved
         if "dev_selection" in archive_entries[0]["dataset"]:
             detached += """
 本包绑定了开发选样。请在上面的复算命令后追加 `--expected-selection-sha256 "$SELECTION_SHA" --expected-run-binding-sha256 "$RUN_BINDING_SHA"`，分别使用抽样及运行前独立留存的摘要。核对累计登记请求量、未确认数与保留轨迹用量。缺少回执时不能推算实际费用。
+"""
+            if "execution_plan_sha256" in archive_entries[0]:
+                detached += """
+本批还预先核对了公开执行设置。请另加 `--expected-execution-plan-sha256 "$EXECUTION_SHA"`，使用执行前独立留存的摘要。确认 `external_execution_plan_checked=true`。独立读取器复算配置和调度摘要，逐次模型请求仍须用归档原件复核。
 """
     return f"""# MDT Lab 归档评分复现包
 

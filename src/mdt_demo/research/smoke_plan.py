@@ -10,7 +10,7 @@ from .experiments import digest, encoded
 from .llm_benchmark import G01_SMOKE_SCENARIOS, g01_request_plan
 from .provider import SYSTEM_PROMPT
 from .provider_config import LLMConfigInput
-from .role_models import BENCHMARK_ROLES, RoleModel, role_model_metadata
+from .role_models import BENCHMARK_ROLES, RoleModel, credentials_absent, role_model_metadata
 from .schemas import MAX_TRANSPORT_RETRIES, AgentOutput
 from .seeds import seed_cases
 
@@ -33,14 +33,6 @@ def _validate_role(role: RoleModel) -> None:
             or not role.config.model.isprintable() or not role.config.base_url.isprintable()
             or _SECRET.search(role.config.model) or _SECRET.search(role.config.base_url)):
         raise ValueError("G01 角色参数无效。")
-
-
-def credentials_absent(text: str, roles: dict[str, RoleModel]) -> None:
-    """Never include a configured credential even if it was copied into a public parameter."""
-    for role in roles.values():
-        key = role.config.api_key
-        if key and key.get_secret_value() and encoded(key.get_secret_value())[1:-1] in text:
-            raise ValueError("记录中存在不可发布的配置内容。")
 
 
 def smoke_plan(roles: dict[str, RoleModel], *, public_dns: bool, sleep_seconds: float) -> dict:

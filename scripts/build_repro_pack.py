@@ -55,6 +55,7 @@ def build_repro_pack(
     include_evidence_ablation: bool = False,
     full_repro_pack: bool = False,
     pilot_plan_path: Path | None = None,
+    expected_execution_plan_sha256: str | None = None,
 ) -> dict:
     if llm_archive is not None:
         if annotations_path is None:
@@ -68,7 +69,10 @@ def build_repro_pack(
             include_evidence_ablation=include_evidence_ablation,
             full_repro_pack=full_repro_pack,
             pilot_plan_path=pilot_plan_path,
+            expected_execution_plan_sha256=expected_execution_plan_sha256,
         )
+    if expected_execution_plan_sha256 is not None:
+        raise ValueError("--expected-execution-plan-sha256 需要 --llm-archive。")
     if pilot_plan_path is not None:
         raise ValueError("--pilot-plan 需要 --llm-archive。")
     if full_repro_pack:
@@ -274,6 +278,7 @@ def main() -> int:
                         help="读取配对归档与 --annotations 离线评分，可重复传入兼容批次")
     parser.add_argument("--full-repro-pack", action="store_true", help="为归档评分导出计划 §6.4 的完整九文件复现包")
     parser.add_argument("--pilot-plan", type=Path, help="按 G05 计划核对开发归档、共识和原件复核摘要，并从评分表复算配对分析")
+    parser.add_argument("--expected-execution-plan-sha256", help="核对运行前独立留存的开发执行计划摘要")
     parser.add_argument("--include-evidence-ablation", action="store_true", help="从归档的脱敏首轮候选离线计算 A5")
     args = parser.parse_args()
 
@@ -291,6 +296,7 @@ def main() -> int:
             include_evidence_ablation=args.include_evidence_ablation,
             full_repro_pack=args.full_repro_pack,
             pilot_plan_path=args.pilot_plan,
+            expected_execution_plan_sha256=args.expected_execution_plan_sha256,
         )
     except APIError as exc:
         parser.exit(2, f"{exc.code}: {exc.message}\n")

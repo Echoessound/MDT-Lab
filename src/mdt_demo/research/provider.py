@@ -1,6 +1,7 @@
 """OpenAI-compatible HTTP execution with frozen credentials and bounded retries."""
 
 from copy import deepcopy
+import hashlib
 import ipaddress
 import json
 import re
@@ -238,6 +239,7 @@ class RunLLM:
                  thinking_mode: Literal["auto", "disabled", "enabled", "provider_default"] | None = None,
                  cancel_check: Callable[[], bool] | None = None,
                  deadline_monotonic: float | None = None,
+                 request_guard: Callable | None = None,
                  transport_retries: int = 1):
         self._config = config.model_copy(deep=True)
         self._transport, self._resolver = transport, resolver
@@ -250,6 +252,7 @@ class RunLLM:
         self.after_http_attempt: Callable[[dict], None] | None = None
         self.cancel_check = cancel_check
         self.deadline_monotonic = deadline_monotonic
+        self._request_guard = request_guard
         self.last_reasoning: str | None = None
         # Only benchmark runs opt into per-attempt audit records.
         self.attempt_log: list[dict] | None = None
@@ -401,15 +404,6 @@ class RunLLM:
                     if self.cancel_check is not None and self.cancel_check():
                         from .engine import WorkflowCancelled
                         raise WorkflowCancelled()
-                if self.before_http_attempt is not None:
-                    self.before_http_attempt(attempt_index)
-                started = time.monotonic()
-                current_attempt = attempt_index + 1
-                self.metrics["llm_calls"] += 1
-                self.metrics["prompt_tokens"] = None
-                self.metrics["completion_tokens"] = None
-                if attempt_index > 0:
-                    self.metrics["retry_count"] += 1
                 payload = {
                     "model": config.model, "messages": request_messages,
                     "temperature": config.temperature, "max_tokens": config.max_output_tokens,
@@ -424,6 +418,30 @@ class RunLLM:
                         from .engine import WorkflowCancelled
                         raise WorkflowCancelled()
                     request_timeout = max(0.05, min(config.timeout_seconds, remaining))
+                request_record = {}
+                if self._request_guard is not None:
+                    # Only public fields of the actual request. Never pass headers, messages or credentials.
+                    settings = {
+                        "provider": config.provider, "base_url": config.base_url, "model": payload["model"],
+                        "temperature": payload["temperature"], "max_output_tokens": payload["max_tokens"],
+                        "response_format_mode": payload["response_format"]["type"],
+                        "thinking_mode": payload.get("thinking", {}).get("type", "provider_default"),
+                        "timeout_seconds": request_timeout, "transport_retries": self._transport_retries,
+                        "prompt_version": prompt_version(self._response_format_mode),
+                    }
+                    prompt_sha = hashlib.sha256(messages[0]["content"].encode()).hexdigest()
+                    request_record["request_settings_sha256"] = self._request_guard(
+                        expected_role, settings, schema, prompt_sha, thinking_retried,
+                    )
+                if self.before_http_attempt is not None:
+                    self.before_http_attempt(attempt_index)
+                started = time.monotonic()
+                current_attempt = attempt_index + 1
+                self.metrics["llm_calls"] += 1
+                self.metrics["prompt_tokens"] = None
+                self.metrics["completion_tokens"] = None
+                if attempt_index > 0:
+                    self.metrics["retry_count"] += 1
                 valid = False
                 prompt_tokens = completion_tokens = None
                 error_kind: str | None = None
@@ -625,6 +643,7 @@ class RunLLM:
                         self.candidate_log.append(candidate)
                     if confirmed and self.attempt_log is not None:
                         self.attempt_log.append({
+                            **request_record,
                             "attempt": current_attempt,
                             "error_code": None if valid else final_error.code,
                             "error_kind": None if valid else error_kind,

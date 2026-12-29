@@ -15,6 +15,7 @@ from .cohort_split import scenario_manifest_lines
 from .engine import WorkflowError, _review_input, detect_conflicts, freeze_context, route_case, source_conflicts
 from .experiments import SCENARIO_ID, digest, export_paper_artifacts, load_cases, parse_annotations_text
 from .llm_benchmark import TRAJECTORY_SETTINGS, _extract_conflict_keys, _plurality, aggregate_usage_meters
+from .pilot_execution import check_execution
 from .pilot_run_audit import check_binding, project_run
 from .provider_config import canonical_url
 from .schemas import ROLES, ResearchCase
@@ -225,6 +226,11 @@ def _archive_metadata(archive):
     ))
     if "dev_selection" in dataset:
         fields["dataset"]["dev_selection"] = _checked_dev_selection(archive)
+    if check_execution(archive) is not None:
+        # check_execution validates exact keys and values before any nested metadata leaves the archive.
+        fields.update({k: archive[k] for k in (
+            "execution_plan_sha256", "execution_controls", "runtime", "withheld_rule_hint_keys",
+        )})
     if "scenario_filter" in dataset:
         fields["dataset"]["scenario_filter"] = dataset["scenario_filter"]
     for key, container, dest in (("implementation_sha256", archive, fields),
@@ -418,8 +424,17 @@ def _pilot_binding(path: Path, entries: list[dict], reference_sha: str, selected
     bindings = [e["dataset"]["dev_selection"] for e in entries if "dev_selection" in e["dataset"]]
     if bindings and (len(entries) != 1 or digest(plan.get("dev_selection")) != digest(bindings[0])):
         raise ValueError("评分计划与运行时绑定的开发选样或请求限额不同。")
+    if "execution_plan_sha256" in plan or "execution_plan_sha256" in entries[0]:
+        if (len(entries) != 1 or not bindings or not plan.get("execution_plan_sha256")
+                or check_execution(entries[0], plan["execution_plan_sha256"]) != plan["execution_plan_sha256"]
+                or digest(plan.get("settings")) != digest(_merge_settings(entries[0]))
+                or sources[0].get("implementation_digest") != digest(entries[0]["implementation_sha256"])
+                or sources[0].get("code_commit") != entries[0]["code_commit"]):
+            raise ValueError("评分计划与开发执行配置或实现不符。")
     if selected_usage is not None and digest(plan.get("execution_by_cell")) != digest(selected_usage["execution_by_cell"]):
         raise ValueError("计划中的分格执行记录与归档账本不一致。")
+    if selected_usage is not None and digest(plan.get("failed_before_http")) != digest(selected_usage.get("failed_before_http")):
+        raise ValueError("计划中的发送前失败数与归档不一致。")
     count = sum(len(entry["scenario_ids"]) for entry in entries)
     if (any(entry["dataset"].get("split_filter") != "dev" for entry in entries)
             or plan.get("test_scenarios_evaluated") != 0 or plan.get("scenario_count") != count
@@ -441,7 +456,7 @@ def _pilot_binding(path: Path, entries: list[dict], reference_sha: str, selected
 def score_llm_archive(archive_path: Path | Sequence[Path], annotations_path: Path, output_dir: Path, *,
                       frozen_cohort: Path | None = None, cohort_inputs: list[Path] | None = None,
                       include_evidence_ablation: bool = False, full_repro_pack: bool = False,
-                      pilot_plan_path: Path | None = None) -> dict:
+                      pilot_plan_path: Path | None = None, expected_execution_plan_sha256: str | None = None) -> dict:
     """Validate each source batch and score compatible disjoint cutoffs offline."""
     archive_paths = [archive_path] if isinstance(archive_path, Path) else list(archive_path)
     if not archive_paths:
@@ -463,6 +478,7 @@ def score_llm_archive(archive_path: Path | Sequence[Path], annotations_path: Pat
     selected_records = selected_usage = None
     for path in archive_paths:
         archive, entry = _read_archive(path, include_evidence_ablation)
+        check_execution(entry, expected_execution_plan_sha256)
         if "dev_selection" in entry["dataset"] and len(archive_paths) != 1:
             raise ValueError("已绑定完整开发选样的归档不能与其他批次合并评分。")
         if pilot_plan_path is not None or "dev_selection" in entry["dataset"]:

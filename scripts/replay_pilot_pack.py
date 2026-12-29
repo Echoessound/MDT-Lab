@@ -14,7 +14,8 @@ if __name__ == "__main__":
     sys.path[:0] = [str(root / "src"), str(root)]
 
 from mdt_demo.research import pilot_endpoints as endpoints
-from mdt_demo.research.pilot_run_audit import check_binding, check_usage
+from mdt_demo.research.pilot_execution import check_execution
+from mdt_demo.research.pilot_run_audit import check_binding, check_usage, failed_before_http
 from scripts.pilot_table_checks import check_paper_tables
 from scripts.verify_repro_integrity import PACK_FILES, _check_pack_links, _unique_fields
 
@@ -167,7 +168,8 @@ def _check_scenario(scenario, run, methods, owner, channel):
     retries = run["b3_retry_count"]
     if type(retries) is not int or retries < 0:
         raise ValueError("重试数无效")
-    _match(run, b3_llm_calls=run["b3_calls"] + retries)
+    unsent = failed_before_http(run.get("trajectory_failures", {}).get("B3", {}))
+    _match(run, b3_llm_calls=run["b3_calls"] - unsent + retries)
     if b3["status"] == "failed":
         if run["b3_recorded_decision"] not in (None, "DEFER_DECISION"):
             raise ValueError("失败轨迹决定无效")
@@ -175,11 +177,13 @@ def _check_scenario(scenario, run, methods, owner, channel):
         _match(run, b3_recorded_decision=run["b3_decision"])
 
 
-def _check_dev_run(config, provenance, scenarios, runs, groups, expected_selection, expected_binding):
+def _check_dev_run(config, provenance, scenarios, runs, groups, expected_selection, expected_binding, expected_execution):
     entries = config["source_archives"]
     selected = [entry for entry in entries if "dev_selection" in entry["dataset"]]
     if not selected:
-        if (expected_selection is not None or expected_binding is not None or "dev_run_usage" in provenance
+        if (expected_selection is not None or expected_binding is not None or expected_execution is not None
+                or any("execution_plan_sha256" in entry or "execution_controls" in entry for entry in entries)
+                or "dev_run_usage" in provenance
                 or any("attempts" in run or "trajectory_failures" in run for run in runs.values())):
             raise ValueError("缺少开发选样绑定。")
         return {}
@@ -188,6 +192,7 @@ def _check_dev_run(config, provenance, scenarios, runs, groups, expected_selecti
     entry, = selected
     ordered = [scenarios[sid] for sid in entry["dataset"]["scenario_filter"]]
     binding = check_binding(entry, ordered)
+    fingerprint = check_execution(entry, expected_execution)
     _match(config, **{k: entry[k] for k in (
         "role_models", "heterogeneous_roles", "rule_hints_mode", "interleave_methods")})
     if ((expected_selection is not None and binding["selection_sha256"] != expected_selection.lower())
@@ -199,10 +204,13 @@ def _check_dev_run(config, provenance, scenarios, runs, groups, expected_selecti
     _match(provenance, dev_run_usage=usage)
     return {"dev_selection": binding, "dev_run_usage": usage,
             "external_selection_checked": expected_selection is not None,
-            "external_run_binding_checked": expected_binding is not None}
+            "external_run_binding_checked": expected_binding is not None,
+            **({"execution_plan_sha256": fingerprint,
+                "external_execution_plan_checked": expected_execution is not None} if fingerprint else {})}
 
 
-def replay_pack(directory, expected=None, *, expected_selection_sha256=None, expected_run_binding_sha256=None):
+def replay_pack(directory, expected=None, *, expected_selection_sha256=None, expected_run_binding_sha256=None,
+                expected_execution_plan_sha256=None):
     directory = directory.resolve(strict=True)
     # Verify and interpret the same bytes even if a concurrent publisher replaces files.
     files = {}
@@ -243,7 +251,7 @@ def replay_pack(directory, expected=None, *, expected_selection_sha256=None, exp
     for sid, methods in groups.items():
         _check_scenario(scenarios[sid], runs[sid], methods, owners[sid], channel)
     selected_run = _check_dev_run(config, provenance, scenarios, runs, groups,
-                                  expected_selection_sha256, expected_run_binding_sha256)
+                                  expected_selection_sha256, expected_run_binding_sha256, expected_execution_plan_sha256)
     _match(summary, memory_impact_scenarios=sum(run["memory_impacted"] for run in runs.values()),
            matrix_protocol_versions=sorted({g["B3"]["matrix_protocol_version"] for g in groups.values()}))
     metrics, contrasts = check_paper_tables(groups, sources, summary, files["error_analysis.csv"].decode("utf-8"))
@@ -267,11 +275,13 @@ def main():
     parser.add_argument("--expected-reproduce-sha256", help="独立留存的 reproduce.md 文件摘要")
     parser.add_argument("--expected-selection-sha256", help="抽样时独立留存的 selection.json 文件摘要")
     parser.add_argument("--expected-run-binding-sha256", help="运行前按同一限额预检并独立留存的 run_binding_sha256")
+    parser.add_argument("--expected-execution-plan-sha256", help="运行前独立留存的开发执行计划摘要")
     args = parser.parse_args()
     try:
         result = replay_pack(args.pack, args.expected_reproduce_sha256,
                              expected_selection_sha256=args.expected_selection_sha256,
-                             expected_run_binding_sha256=args.expected_run_binding_sha256)
+                             expected_run_binding_sha256=args.expected_run_binding_sha256,
+                             expected_execution_plan_sha256=args.expected_execution_plan_sha256)
     except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError, ArithmeticError, RuntimeError, csv.Error):
         print("复算失败。请核对开发集九文件包、外部摘要、计划绑定、运行索引和评分表。", file=sys.stderr)
         return 2

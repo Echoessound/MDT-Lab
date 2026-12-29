@@ -23,7 +23,7 @@ from mdt_demo.research.acrin_timing import require_visible_registration
 from mdt_demo.research.cohort_freeze import inside_frozen_cohort, replay_frozen_split
 from mdt_demo.research.cohort_split import scenario_manifest_lines
 from mdt_demo.research.engine import WorkflowError
-from mdt_demo.research.experiments import digest, load_cases
+from mdt_demo.research.experiments import digest, encoded, load_cases
 from mdt_demo.research.llm_benchmark import (
     evaluate_llm_ablation_matrix,
     g01_request_plan,
@@ -32,11 +32,12 @@ from mdt_demo.research.llm_benchmark import (
     trajectory_order,
 )
 from mdt_demo.research.llm_checkpoint import (
-    RESULTS, BatchPaused, TrajectoryCheckpoint, build_plan, check_selection_checkpoint, open_checkpoint,
+    RESULTS, BatchPaused, TrajectoryCheckpoint, build_plan, check_selection_checkpoint, open_checkpoint, request_guard,
 )
 from mdt_demo.research.provider import RunLLM, default_response_format, is_deepseek_endpoint, prompt_version
 from mdt_demo.research.role_models import (
-    RoleLLMDispatcher, _role_overrides, check_role_retries, load_role_configs, resolve_role_configs, role_model_metadata,
+    RoleLLMDispatcher, _role_overrides, check_role_retries, credentials_absent, load_role_configs,
+    resolve_role_configs, role_model_metadata,
 )
 from mdt_demo.research.provider_config import LLMConfigInput, ProviderError, public_dns_routing
 from mdt_demo.research.schemas import MAX_TRANSPORT_RETRIES
@@ -115,7 +116,7 @@ def _paired_inputs(args, *, selection=None):
     return dataset, planned
 
 
-def _selected_inputs(args):
+def _selected_inputs(args, *, bind_execution=False):
     """Read one pinned draw and verify the actual inputs before any provider setup."""
     from mdt_demo.research.pilot_planning import _dev_selection, _development_index
 
@@ -125,7 +126,7 @@ def _selected_inputs(args):
         inside_frozen_cohort(args.output_dir) or args.output_dir.resolve().is_relative_to(args.selection.resolve().parent)
     ):
         raise ValueError("批次输出目录应与选样材料分开。")
-    if args.role_config is not None:
+    if args.role_config is not None and not bind_execution:
         check_role_retries(args.role_config, args.transport_retries)
     scope = _development_index(args.frozen_cohort, args.scope_manifest)
     selection = _dev_selection(args.selection, args.expected_selection_sha256, scope)
@@ -133,8 +134,6 @@ def _selected_inputs(args):
     run_sha = digest(dataset["dev_selection"])
     if args.expected_run_binding_sha256 is not None and args.expected_run_binding_sha256.lower() != run_sha:
         raise ValueError("运行选样和请求限额与预检摘要不一致。")
-    if not args.check_selection:
-        check_selection_checkpoint(args.output_dir, dataset["dev_selection"], args.resume)
     bounds = selection.design["request_bounds"]
     quota = selection.design["coverage_with_reserve"]
     summary = {
@@ -149,30 +148,26 @@ def _selected_inputs(args):
     return dataset, planned, summary
 
 
-def _run_paired(args, config, thinking_mode, role_configs, dataset, planned):
-    def create_llm():
-        if role_configs:
-            return RoleLLMDispatcher(role_configs, llm_class=RunLLM)
-        return RunLLM(
-            config,
-            response_format_mode=args.json_mode,
-            transport_retries=args.transport_retries,
-        )
-
-    probe = create_llm()
-    try:
-        execution_source = probe.execution_source
-    finally:
-        probe.close()
+def _paired_plan(args, config, thinking_mode, role_configs, dataset, planned, *, bind_execution=False):
+    mode = role_configs["general_reviewer"].response_format_mode if role_configs else args.json_mode
     model = {
         "model": config.model, "provider": config.provider, "base_url": config.base_url,
-        "response_format_mode": args.json_mode, "thinking_mode": thinking_mode,
-        "prompt_version": prompt_version(args.json_mode), "temperature": config.temperature,
+        "response_format_mode": mode, "thinking_mode": thinking_mode,
+        "prompt_version": prompt_version(mode), "temperature": config.temperature,
         "max_output_tokens_per_request": config.max_output_tokens, "timeout_seconds": config.timeout_seconds,
-        "execution_source": execution_source,
         "interleave_methods": args.interleave, "interleave_seed": args.interleave_seed,
         **rule_hint_settings(args.rule_hints), **role_model_metadata(role_configs),
     }
+    if bind_execution:
+        from mdt_demo.research.llm_benchmark import SYSTEM_PROMPT, _GeneralReviewOutput
+        from mdt_demo.research.schemas import AgentOutput
+
+        model["execution_controls"] = {
+            "sleep_seconds": float(args.sleep_seconds), "public_dns": args.public_dns,
+            "system_prompt_sha256": hashlib.sha256(SYSTEM_PROMPT.encode()).hexdigest(),
+            "general_schema_sha256": digest(_GeneralReviewOutput.model_json_schema()),
+            "specialist_schema_sha256": digest(AgentOutput.model_json_schema()),
+        }
     planned = [
         ({**row, "trajectory_execution_order": trajectory_order(
             case, row["trigger_event_id"], interleave=args.interleave, seed=args.interleave_seed,
@@ -181,7 +176,48 @@ def _run_paired(args, config, thinking_mode, role_configs, dataset, planned):
     ]
     if args.transport_retries != 1:
         model["transport_retries"] = args.transport_retries
-    plan, snapshots = build_plan(dataset, planned, model, args.repeat_index, Path(__file__).resolve())
+    return build_plan(dataset, planned, model, args.repeat_index, Path(__file__).resolve())
+
+
+def _prepare_execution(args, dataset, planned, summary):
+    """Read a role file once. Resolve keys from this same snapshot only after the public check."""
+    from mdt_demo.research.pilot_execution import execution_plan
+
+    overrides = _role_overrides(args.role_config) if args.role_config is not None else {}
+    roles, issues = resolve_role_configs(overrides, defaults=vars(args), environ=None)
+    if issues:
+        raise ValueError("开发执行设置无效。")
+    reviewer = roles["general_reviewer"]
+    plan, snapshots = _paired_plan(args, reviewer.config, reviewer.thinking_mode, roles,
+                                   dataset, planned, bind_execution=True)
+    public = execution_plan(plan)
+    fingerprint = digest(public)
+    if (args.expected_execution_plan_sha256 is not None
+            and args.expected_execution_plan_sha256.lower() != fingerprint):
+        raise ValueError("开发执行设置与预期不符。")
+    plan["execution_plan_sha256"] = fingerprint
+    summary.update(execution_plan=public, execution_plan_sha256=fingerprint, credentials_checked=False)
+    return overrides, (plan, snapshots)
+
+
+def _run_paired(args, config, thinking_mode, role_configs, dataset, planned, *, prepared=None):
+    plan, snapshots = prepared or _paired_plan(args, config, thinking_mode, role_configs, dataset, planned)
+    options = {"request_guard": request_guard(plan)} if prepared else {}
+
+    def create_llm():
+        if role_configs:
+            return RoleLLMDispatcher(role_configs, llm_class=RunLLM, **options)
+        return RunLLM(
+            config,
+            response_format_mode=args.json_mode,
+            transport_retries=args.transport_retries,
+        )
+
+    probe = create_llm()
+    try:
+        plan["execution_source"] = probe.execution_source
+    finally:
+        probe.close()
     with open_checkpoint(args.output_dir, plan, args.resume, args.max_requests) as (db, budget):
         checkpoint = TrajectoryCheckpoint(db, args.output_dir, plan, budget, args.max_trajectories, args.retry_failed)
         checkpoint.publish_status("running")
@@ -205,7 +241,9 @@ def _run_paired(args, config, thinking_mode, role_configs, dataset, planned):
         except BatchPaused as exc:
             reason = str(exc)
             checkpoint.publish_status("paused", reason)
-            if "dev_selection" in dataset:
+            if reason == "execution_plan_mismatch":
+                print("请求与开发执行计划不符，已暂停本批。请保留原件核对设置和实现，勿直接重试。")
+            elif "dev_selection" in dataset:
                 print(f"开发选样批次暂停（{reason}）。累计请求上限已固定。"
                       "如额度尚有剩余，可用原参数加 --resume 续跑，必要时加 --retry-failed。")
             else:
@@ -298,11 +336,15 @@ def main() -> int:
     parser.add_argument("--expected-run-binding-sha256", help="核对预检时独立留存的选样与累计限额摘要")
     parser.add_argument("--check-selection", action="store_true",
                         help="仅离线核对开发选样、冻结输入和请求限额，输出汇总 JSON 后退出")
+    parser.add_argument("--check-execution", action="store_true",
+                        help="在开发选样预检上追加五角色、执行参数、提示、实现与环境核对，不读取密钥")
+    parser.add_argument("--expected-execution-plan-sha256",
+                        help="与独立留存的开发执行计划摘要比对，执行和续跑时均须沿用本批摘要")
     parser.add_argument("--check-smoke", action="store_true",
                         help="配合 --mode preflight，无凭据只读测算 G01 三场景计划，输出计划及摘要")
     parser.add_argument("--expected-smoke-plan-sha256",
                         help="核对独立留存的 G01 计划摘要，配合 --mode smoke 执行时逐请求留证")
-    parser.add_argument("--output-dir", type=Path, help="除 --check-selection、--check-smoke 外必须提供")
+    parser.add_argument("--output-dir", type=Path, help="除 --check-selection、--check-execution、--check-smoke 外必须提供")
     parser.add_argument("--resume", action="store_true", help="显式继续同一配对批次，复用已完成轨迹")
     parser.add_argument("--retry-failed", action="store_true", help="在 --resume 时重新尝试失败或中断轨迹")
     parser.add_argument("--max-requests", type=int, help="配对批次累计 HTTP 尝试硬上限，含重试及恢复前的用量")
@@ -317,8 +359,10 @@ def main() -> int:
     parser.add_argument("--scenario-id", action="append", default=[],
                         help="可选（paired 模式）：仅运行指定的场景编号（可重复传入，须位于当前所选范围内）")
     args = parser.parse_args()
+    bind_execution = args.check_execution or args.expected_execution_plan_sha256 is not None
+    args.check_selection = args.check_selection or args.check_execution
     draw_options = (args.selection, args.scope_manifest, args.expected_selection_sha256)
-    selected_run = (args.check_selection or args.expected_run_binding_sha256 is not None
+    selected_run = (bind_execution or args.check_selection or args.expected_run_binding_sha256 is not None
                     or any(value is not None for value in draw_options))
     bound_smoke = args.check_smoke or args.expected_smoke_plan_sha256 is not None
     if bound_smoke and (selected_run or args.mode != ("preflight" if args.check_smoke else "smoke")
@@ -374,13 +418,19 @@ def main() -> int:
         if previous.is_symlink() or previous.exists():
             parser.error("目录内已有 G01 留证记录，请保留该批原件并使用新目录。")
 
+    prepared = None
     if selected_run:
         try:
-            dataset, planned, summary = _selected_inputs(args)
+            dataset, planned, summary = _selected_inputs(args, bind_execution=bind_execution)
+            if bind_execution:
+                overrides, prepared = _prepare_execution(args, dataset, planned, summary)
+            if not args.check_selection:
+                check_selection_checkpoint(args.output_dir, dataset["dev_selection"], args.resume,
+                                           execution_plan_sha256=summary.get("execution_plan_sha256"))
         except (APIError, WorkflowError, ValueError, OSError, RuntimeError, TypeError,
                 LookupError, AttributeError, OverflowError):
             # Invalid sources can include file names, scenario IDs or clinical values in diagnostics.
-            parser.error("开发选样核对失败，请核对独立摘要、完整范围、来源文件、分格、角色重试、请求限额及检查点。")
+            parser.error("开发选样核对失败，请核对独立摘要、范围、来源、分格、执行计划、角色重试、请求限额及检查点。")
         if args.check_selection:
             print(json.dumps(summary, ensure_ascii=False, sort_keys=True, allow_nan=False, indent=2))
             return 0
@@ -392,7 +442,18 @@ def main() -> int:
         environ = {**dotenv_values(args.env_file), **os.environ}
 
     role_configs = {}
-    if args.role_config is not None:
+    if bind_execution:
+        try:
+            role_configs, issues = resolve_role_configs(overrides, defaults=vars(args), environ=environ)
+            metadata = role_model_metadata(role_configs)
+            credentials_absent(encoded(metadata), role_configs)
+            if issues or digest(metadata["role_models"]) != digest(prepared[0]["role_models"]):
+                parser.error("开发执行计划的角色设置或凭据无效。")
+        except (ValueError, TypeError, LookupError):
+            parser.error("开发执行计划的角色设置或凭据无效。")
+        reviewer = role_configs["general_reviewer"]
+        config, thinking_mode = reviewer.config, reviewer.thinking_mode
+    elif args.role_config is not None:
         try:
             role_configs, issues = load_role_configs(args.role_config, defaults=vars(args), environ=environ)
         except ValueError as exc:
@@ -485,7 +546,7 @@ def main() -> int:
                 )
                 return 0 if (compat["connection_passed"] and compat["all_scenarios_completed"] and compat["all_temporal_audits_passed"]) else 1
 
-            return _run_paired(args, config, thinking_mode, role_configs, dataset, planned)
+            return _run_paired(args, config, thinking_mode, role_configs, dataset, planned, prepared=prepared)
     except APIError as exc:
         parser.error(f"{exc.code}: {exc.message}")
     except (ValueError, OSError) as exc:

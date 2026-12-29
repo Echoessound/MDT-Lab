@@ -187,6 +187,7 @@ V0.3 已实现服务端 OpenAI 兼容 Chat Completions 适配器。证据口径�
 
 - G05 新选样使用 [开发抽样与交接](docs/G05开发抽样与交接.md#配对实验前的离线核对) 中的 `--mode paired --check-selection` 离线核对完整开发名单、来源、分格与累计请求上限。此步骤无需密钥，不写检查点。执行和恢复已获批的选样批次时须使用相同的独立名单摘要及累计限额。
 - 按获批限额重新预检后，独立保存 `run_binding_sha256`。运行、续跑、规划和独立复核时可用 `--expected-run-binding-sha256` 比对。限额为 0 的预检摘要不能用于正限额批次。
+- 用 [`--check-execution`](docs/G05开发抽样与交接.md#核对模型和执行顺序) 进一步核对五个角色的实际设置、交错顺序、规则提示、代码版本与运行环境。预检无须密钥。独立保存 `execution_plan_sha256`，在运行、恢复、规划、评分和独立复算时传入 `--expected-execution-plan-sha256`。审批和费用另行核实。
 - 历史先导开发集可选 `--mode paired --frozen-cohort data/acrin_6668/cohort_v1 --cohort-input data/raw/external/acrin_6668_enrollment_13_42.json --split-filter dev`。补齐模型参数并指定新目录后会发起真实请求。用 `--scenario-id` 明确选择登记已可见的开发截点。未限定时会检查整个所选划分，任一 ACRIN 截点看不到入组登记或来源核验失败，整批会在发起请求前退出。用 `--max-requests` 限定整个批次的 HTTP 尝试数，包括重试和续跑前的消耗。
 - `paired` 默认每次最多输出 2,000 token，`preflight` 与 `smoke` 默认 800。传输异常、限流及 5xx 的重试次数由 `--transport-retries` 控制，范围 1–4，默认 1。结构校验最多重试一次，所有尝试共用单次调用上限。可选 `--public-dns` 用于 HTTPS DoH 解析和公网 IP 轮转。
 - 默认按 B0、B1、B3、A1、A3、A4 顺序执行。B2 和 B3 读取同一轨迹，成本只计一次。`--interleave --interleave-seed 2026` 根据病例、版本、截点与重复序号确定顺序。`--rule-hints off` 隐去模型输入中的必需字段、必需证据编号和缺件提示，保留流程安全门控。

@@ -19,9 +19,9 @@ from .engine import REQUIRED, SAFE_ERRORS, WorkflowCancelled, _review_input, fre
 from .experiments import digest, encoded
 from .llm_benchmark import G01_SMOKE_SCENARIOS, _model_context_matches_source, run_g01_smoke_suite
 from .provider_config import ProviderError, public_dns_routing, resolve_addresses
-from .role_models import RoleLLMDispatcher
+from .role_models import RoleLLMDispatcher, credentials_absent
 from .seeds import seed_cases
-from .smoke_plan import credentials_absent, smoke_plan
+from .smoke_plan import smoke_plan
 
 
 JOURNAL = "g01_smoke_evidence.jsonl"

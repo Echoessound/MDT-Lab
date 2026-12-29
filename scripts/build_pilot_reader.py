@@ -16,6 +16,7 @@ _MODULES = (
     "scripts/verify_repro_integrity.py",
     "scripts/pilot_table_checks.py",
     "src/mdt_demo/research/pilot_endpoints.py",
+    "src/mdt_demo/research/pilot_execution.py",
     "src/mdt_demo/research/pilot_run_audit.py",
 )
 _MAIN = b"from scripts.replay_pilot_pack import main\nraise SystemExit(main())\n"

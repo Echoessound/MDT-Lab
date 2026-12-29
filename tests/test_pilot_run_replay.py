@@ -19,8 +19,14 @@ from test_review_replay import _sha, _tree
 
 def test_older_pilot_pack_cannot_claim_precommitted_sampling(pack):
     assert "dev_run_usage" not in _run(pack)
-    for flag in ("--expected-selection-sha256", "--expected-run-binding-sha256"):
+    for flag in ("--expected-selection-sha256", "--expected-run-binding-sha256", "--expected-execution-plan-sha256"):
         _run(pack, flag, "a" * 64, code=2)
+
+
+def test_selection_only_pack_cannot_claim_a_run_time_model_commitment(selected_pack):
+    directory, plan = selected_pack
+    assert "execution_plan_sha256" not in plan and "execution_plan_sha256" not in _run(directory)
+    _run(directory, "--expected-execution-plan-sha256", "f" * 64, code=2)
 
 
 @pytest.mark.parametrize("pilot_release", ["six-cells"], indirect=True)

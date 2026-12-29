@@ -25,11 +25,17 @@ _RUN_SETTINGS = ("interleave_methods", "interleave_seed", "rule_hints_mode", "ro
 METER_COUNTS = ("llm_calls", "retry_count", "prompt_usage_requests", "completion_usage_requests",
                 "known_prompt_tokens", "known_completion_tokens")
 _NUMBERS = {"id", "number", "unconfirmed", "elapsed_us", *METER_COUNTS}
+BEFORE_HTTP = frozenset({"LLM_DNS_ERROR", "LLM_PRIVATE_DESTINATION", "LLM_NOT_CONFIGURED"})
 _FAILURE_CODES = {
     "LLM_AUTHENTICATION_ERROR", "LLM_RATE_LIMIT", "LLM_PROVIDER_ERROR", "LLM_TIMEOUT",
     "LLM_NETWORK_ERROR", "LLM_INVALID_OUTPUT", "LLM_REQUEST_REJECTED", "LLM_REFUSED",
-    "LLM_DNS_ERROR", "LLM_PRIVATE_DESTINATION", "LLM_NOT_CONFIGURED", "unclassified",
+    *BEFORE_HTTP, "unclassified",
 }
+
+
+def failed_before_http(reasons):
+    """Provider validation failures use a scheduled role but no model HTTP slot."""
+    return sum(reasons.get(code, 0) for code in BEFORE_HTTP)
 
 
 def _digest(value):
@@ -212,6 +218,7 @@ def check_usage(entry, runs, calls):
     """Rebuild both meters without counting B2 again or dropping interrupted attempts."""
     history, retained = [], []
     first_ids = {}
+    not_sent = 0
     for sid, run in runs.items():
         latest = {}
         order = _planned_order(entry, sid)
@@ -240,8 +247,10 @@ def check_usage(entry, runs, calls):
                     or sum(reasons.values()) != failed):
                 raise ValueError("失败角色调用的计数或分类无效。")
             state = "completed" if run["trajectory_statuses"][tid] == "completed" else "failed"
+            unsent = failed_before_http(reasons)
+            not_sent += unsent
             if (item["state"] != state or item["unconfirmed"]
-                    or item["llm_calls"] != count + item["retry_count"]):
+                    or item["llm_calls"] != count - unsent + item["retry_count"]):
                 raise ValueError("保留尝试与方法记录不符。")
         b3 = latest["B3"]
         if b3["llm_calls"] != run["b3_llm_calls"] or b3["retry_count"] != run["b3_retry_count"]:
@@ -262,6 +271,7 @@ def check_usage(entry, runs, calls):
         raise ValueError("累计用量与归档或请求限额不符。")
     return {
         "attempt_count": len(history), "latest_trajectory_count": len(retained),
+        **({"failed_before_http": not_sent} if not_sent else {}),
         "unconfirmed_http_attempts": sum(item["unconfirmed"] for item in history),
         "cumulative_usage": cumulative, "latest_usage": _usage(retained),
         "request_slots_remaining": limit - cumulative["llm_calls"],

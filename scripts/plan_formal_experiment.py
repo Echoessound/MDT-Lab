@@ -29,6 +29,7 @@ _REASONS = {
     "request_budget_missing_or_insufficient": "尚无可覆盖候选规模默认请求上限的预算",
     "pilot_implementation_drift": "历史批次的实现指纹有差异，资源外推仅供情景分析",
     "missing_implementation_fingerprint": "缺少先导实现指纹",
+    "execution_plan_not_verified": "尚未核对独立留存的开发执行计划摘要",
     "selected_scale_not_budgeted": "所选规模与预算不匹配",
     "selected_scale_exceeds_holdout": "所选截点数超出清单中的留出截点数",
     "unconfirmed_http_attempts": "历史请求账本仍有未确认的请求",
@@ -239,6 +240,13 @@ def render_report(plan):
                           f"剩余 {selection['request_limit'] - costs['llm_calls']:,} 次。"
                           f"其中 {costs['llm_calls'] - latest['llm_calls']:,} 次来自已被替代的轨迹尝试。"
                           f"全批有 {plan['unconfirmed_http_attempts']:,} 次预留尚未确认，均计入累计额度。"])
+    if plan.get("execution_plan_sha256"):
+        status = "已核对" if plan["external_execution_plan_checked"] else "尚未核对"
+        lines.extend(["", f"开发执行计划摘要为 `{plan['execution_plan_sha256']}`。{status}独立留存的预检摘要。"
+                      "已核对保留轨迹的请求配置。被替代的尝试仅保留累计账目，费用仍需对照服务方账单。"])
+    if plan.get("failed_before_http"):
+        lines.extend(["", f"最终保留的轨迹中，{plan['failed_before_http']:,} 次角色调用在发送前失败。"
+                      "这些调用计入角色失败数，未占用模型 HTTP 请求额度。"])
     if plan.get("execution_by_cell"):
         lines.extend(_cell_lines(plan["execution_by_cell"]))
     if selected := gate.get("selected_scale"):
@@ -287,6 +295,7 @@ def main():
     parser.add_argument("--selection", type=Path, help="要求开发配对归档完整覆盖所给 selection.json 中的选样截点")
     parser.add_argument("--expected-selection-sha256", help="独立留存的开发选样清单原始文件 SHA-256")
     parser.add_argument("--expected-run-binding-sha256", help="独立留存的选样与限额预检摘要")
+    parser.add_argument("--expected-execution-plan-sha256", help="独立留存的开发执行计划摘要")
     parser.add_argument("--archives", nargs="+", type=Path, required=True, help="一份或多份 llm_paired_results.json")
     parser.add_argument("--annotations", type=Path, help="绑定材料指纹的开发集独立参考")
     parser.add_argument("--review-tasks", type=Path, help="从原件复算共识时使用的开发集盲标任务 JSONL")
@@ -308,6 +317,7 @@ def main():
                                 scope_manifest=args.scope_manifest, review_tasks_path=args.review_tasks,
                                 selection_path=args.selection, expected_selection_sha256=args.expected_selection_sha256,
                                 expected_run_binding_sha256=args.expected_run_binding_sha256,
+                                expected_execution_plan_sha256=args.expected_execution_plan_sha256,
                                 rater_csvs=args.rater_csv, adjudication_csv=args.adjudication_csv,
                                 expected_report_sha256=args.expected_report_sha256)
         publish_plan(args.output_dir, plan)
