@@ -196,6 +196,25 @@ class _OutputValidationError(ValueError):
         self.kind = kind
 
 
+def validation_counts() -> dict[str, int]:
+    """Start one counter set for a provider, a smoke suite or its offline reconstruction."""
+    return {
+        "first_attempt_calls": 0,
+        "first_attempt_valid": 0,
+        "first_attempt_schema_failures": 0,
+        "first_attempt_truncation_failures": 0,
+        "first_attempt_evidence_failures": 0,
+        "first_attempt_http_or_refusal_failures": 0,
+        "first_attempt_candidate_citations": 0,
+        "first_attempt_valid_citations": 0,
+        "first_attempt_candidate_claims": 0,
+        "first_attempt_valid_claims": 0,
+        "retry_recovered": 0,
+        "final_valid_calls": 0,
+        "final_failed_calls": 0,
+    }
+
+
 def summarize_validation(t: dict, response_format_mode: str) -> dict:
     """Compute rates from pooled first-attempt counts and their own denominators."""
     calls = t["first_attempt_calls"]
@@ -244,21 +263,7 @@ class RunLLM:
         self._thinking_mode = thinking_mode
         self._response_format_mode = response_format_mode
         self.metrics = {"llm_calls": 0, "retry_count": 0, "prompt_tokens": None, "completion_tokens": None}
-        self.validation_telemetry = {
-            "first_attempt_calls": 0,
-            "first_attempt_valid": 0,
-            "first_attempt_schema_failures": 0,
-            "first_attempt_truncation_failures": 0,
-            "first_attempt_evidence_failures": 0,
-            "first_attempt_http_or_refusal_failures": 0,
-            "first_attempt_candidate_citations": 0,
-            "first_attempt_valid_citations": 0,
-            "first_attempt_candidate_claims": 0,
-            "first_attempt_valid_claims": 0,
-            "retry_recovered": 0,
-            "final_valid_calls": 0,
-            "final_failed_calls": 0,
-        }
+        self.validation_telemetry = validation_counts()
         self._known_prompt_tokens = 0
         self._known_completion_tokens = 0
         self._prompt_usage_requests = 0
@@ -605,7 +610,10 @@ class RunLLM:
                         continue
                     break
                 finally:
-                    if self.candidate_log is not None and track_telemetry and current_attempt == 1:
+                    # A cancellation or unexpected exception inside post() has no
+                    # classified result. Keep the durable reservation unconfirmed.
+                    confirmed = valid or error_kind is not None
+                    if confirmed and self.candidate_log is not None and track_telemetry and current_attempt == 1:
                         candidate = _build_sanitized_candidate(
                             attempt_raw, registry, expected_role,
                             error_kind=None if valid else error_kind, finish_reason=finish_reason,
@@ -615,7 +623,7 @@ class RunLLM:
                                       "unsupported_claim_keys", "missing_information"):
                             candidate[field] = [token for token in candidate[field] if api_key not in token]
                         self.candidate_log.append(candidate)
-                    if self.attempt_log is not None:
+                    if confirmed and self.attempt_log is not None:
                         self.attempt_log.append({
                             "attempt": current_attempt,
                             "error_code": None if valid else final_error.code,
@@ -624,7 +632,7 @@ class RunLLM:
                             "wall_clock_ms": round((time.monotonic() - started) * 1000, 2),
                             "prompt_tokens": prompt_tokens, "completion_tokens": completion_tokens,
                         })
-                    if self.after_http_attempt is not None:
+                    if confirmed and self.after_http_attempt is not None:
                         self.after_http_attempt({**self.metrics, **self.usage_summary()})
             raise final_error
         except ProviderError:

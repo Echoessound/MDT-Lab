@@ -36,7 +36,7 @@ from mdt_demo.research.llm_checkpoint import (
 )
 from mdt_demo.research.provider import RunLLM, default_response_format, is_deepseek_endpoint, prompt_version
 from mdt_demo.research.role_models import (
-    RoleLLMDispatcher, check_role_retries, load_role_configs, role_model_metadata,
+    RoleLLMDispatcher, _role_overrides, check_role_retries, load_role_configs, resolve_role_configs, role_model_metadata,
 )
 from mdt_demo.research.provider_config import LLMConfigInput, ProviderError, public_dns_routing
 from mdt_demo.research.schemas import MAX_TRANSPORT_RETRIES
@@ -222,6 +222,48 @@ def _run_paired(args, config, thinking_mode, role_configs, dataset, planned):
         return 0 if status == "completed" else 1
 
 
+def _bound_smoke(args, parser):
+    """Bind public settings before consulting secrets, resolving DNS or claiming a run directory."""
+    from mdt_demo.research.smoke_evidence import EvidenceError, JOURNAL, REPORT, record_smoke
+    from mdt_demo.research.smoke_plan import smoke_plan
+    from mdt_demo.research.smoke_replay import verify_smoke
+
+    try:
+        overrides = _role_overrides(args.role_config) if args.role_config else {}
+        roles, issues = resolve_role_configs(overrides, defaults=vars(args), environ=None)
+        if issues:
+            parser.error("请核对 G01 的公开模型设置与角色参数。")
+        plan = smoke_plan(roles, public_dns=args.public_dns, sleep_seconds=args.sleep_seconds)
+        fingerprint = digest(plan)
+        if args.expected_smoke_plan_sha256 is not None and args.expected_smoke_plan_sha256.lower() != fingerprint:
+            parser.error("G01 公开参数、实现或请求计划与独立摘要不一致。")
+        if args.check_smoke:
+            print(json.dumps({"plan": plan, "plan_sha256": fingerprint, "http_attempts_made": 0,
+                              "credentials_checked": False}, ensure_ascii=False, sort_keys=True, allow_nan=False))
+            return 0
+        if (args.output_dir.exists() or args.output_dir.is_symlink() or inside_frozen_cohort(args.output_dir)):
+            parser.error("G01 留证须使用冻结队列外的全新目录。")
+        environ = os.environ
+        if args.env_file is not None:
+            if not args.env_file.is_file():
+                parser.error("指定的 --env-file 文件不存在。")
+            environ = {**dotenv_values(args.env_file), **os.environ}
+        roles, issues = resolve_role_configs(overrides, defaults=vars(args), environ=environ)
+        if issues:
+            parser.error("G01 凭据缺失或参数无效。")
+        sha = record_smoke(args.output_dir, roles, expected_plan_sha256=fingerprint,
+                           public_dns=args.public_dns, sleep_seconds=args.sleep_seconds)
+        result = verify_smoke(args.output_dir / JOURNAL, expected_plan_sha256=fingerprint,
+                              report=args.output_dir / REPORT)
+        if result["evidence_sha256"] != sha:
+            parser.error("本轮 G01 留证文件与首次写入的内容不符。")
+    except (EvidenceError, OSError, ValueError, TypeError, LookupError, RuntimeError, ArithmeticError,
+            AttributeError, ProviderError):
+        parser.exit(2, "G01 计划、参数或留证核对失败。如已有记录，请先核对请求和回执，勿直接重跑。\n")
+    print(json.dumps(result, ensure_ascii=False, sort_keys=True, allow_nan=False))
+    return 0 if result["connection_passed"] and result["all_scenarios_completed"] else 1
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(
         description="执行计划书 G01 真实模型兼容性联调或配对 LLM 消融基准（不泄露密钥）。"
@@ -256,7 +298,11 @@ def main() -> int:
     parser.add_argument("--expected-run-binding-sha256", help="核对预检时独立留存的选样与累计限额摘要")
     parser.add_argument("--check-selection", action="store_true",
                         help="仅离线核对开发选样、冻结输入和请求限额，输出汇总 JSON 后退出")
-    parser.add_argument("--output-dir", type=Path, help="除 --check-selection 外必须提供")
+    parser.add_argument("--check-smoke", action="store_true",
+                        help="配合 --mode preflight，无凭据只读测算 G01 三场景计划，输出计划及摘要")
+    parser.add_argument("--expected-smoke-plan-sha256",
+                        help="核对独立留存的 G01 计划摘要，配合 --mode smoke 执行时逐请求留证")
+    parser.add_argument("--output-dir", type=Path, help="除 --check-selection、--check-smoke 外必须提供")
     parser.add_argument("--resume", action="store_true", help="显式继续同一配对批次，复用已完成轨迹")
     parser.add_argument("--retry-failed", action="store_true", help="在 --resume 时重新尝试失败或中断轨迹")
     parser.add_argument("--max-requests", type=int, help="配对批次累计 HTTP 尝试硬上限，含重试及恢复前的用量")
@@ -274,7 +320,11 @@ def main() -> int:
     draw_options = (args.selection, args.scope_manifest, args.expected_selection_sha256)
     selected_run = (args.check_selection or args.expected_run_binding_sha256 is not None
                     or any(value is not None for value in draw_options))
-    if not args.check_selection and args.output_dir is None:
+    bound_smoke = args.check_smoke or args.expected_smoke_plan_sha256 is not None
+    if bound_smoke and (selected_run or args.mode != ("preflight" if args.check_smoke else "smoke")
+                        or any(x is not None for x in (args.source, args.input, args.triggers, args.max_cases))):
+        parser.error("G01 只读计划使用 --mode preflight --check-smoke，留证运行使用 --mode smoke，仅限内置三场景。")
+    if not (args.check_selection or args.check_smoke) and args.output_dir is None:
         parser.error("需要 --output-dir。")
     if selected_run:
         if (not all(draw_options) or args.mode != "paired" or args.frozen_cohort is None
@@ -313,6 +363,16 @@ def main() -> int:
             parser.error("--frozen-cohort 已固定来源和截点，与 --source/--input/--max-cases/--triggers 互斥")
     elif args.split_filter is not None or args.cohort_input:
         parser.error("--split-filter 和 --cohort-input 需要配合 --frozen-cohort 使用")
+
+    if bound_smoke:
+        return _bound_smoke(args, parser)
+
+    if args.mode == "smoke":
+        from mdt_demo.research.smoke_evidence import JOURNAL
+
+        previous = args.output_dir / JOURNAL
+        if previous.is_symlink() or previous.exists():
+            parser.error("目录内已有 G01 留证记录，请保留该批原件并使用新目录。")
 
     if selected_run:
         try:

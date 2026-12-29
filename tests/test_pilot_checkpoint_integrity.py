@@ -5,15 +5,59 @@ import json
 import sqlite3
 import sys
 
+import httpx
 import pytest
 
+from mdt_demo.research.llm_benchmark import _llm_trajectory
 from mdt_demo.research.llm_checkpoint import (
     CHECKPOINT, STATUS, BatchPaused, TrajectoryCheckpoint, check_selection_checkpoint, open_checkpoint,
 )
 from mdt_demo.research.provider import RunLLM
+from mdt_demo.research.seeds import seed_cases
 from scripts import run_llm_benchmark as benchmark
 from test_pilot_run_selection import pilot_release
-from test_research_plan_milestones import _public_resolver, _smart_llm_transport
+from test_research_plan_milestones import _make_llm_config, _public_resolver, _smart_llm_transport
+
+
+@pytest.mark.parametrize("failure", [KeyboardInterrupt, RuntimeError])
+@pytest.mark.parametrize("when", ["initial", "retry", "last_role"])
+def test_unexpected_exit_inside_transport_keeps_the_slot_open_and_charged(tmp_path, monkeypatch, failure, when):
+    """No receipt can be attributed to the next specialist or counted as a completed attempt."""
+    monkeypatch.setattr("time.sleep", lambda _: None)
+    case = seed_cases()[0]
+    upstream = _smart_llm_transport()
+    sent = []
+    slots = 1 if when == "initial" else 2
+    binding = {"request_limit": slots}
+    plan = {"dataset": {"dev_selection": binding}, "scenarios": [{"scenario_id": "sample"}]}
+
+    def handler(request):
+        sent.append(1)
+        if len(sent) == slots:
+            raise failure("private failure detail")
+        return httpx.Response(503) if when == "retry" else upstream.handle_request(request)
+
+    with open_checkpoint(tmp_path, plan, resume=False, max_requests=slots) as (db, budget):
+        checkpoint = TrajectoryCheckpoint(db, tmp_path, plan, budget, None, False)
+        llm = checkpoint.bind_llm(RunLLM(_make_llm_config(), resolver=_public_resolver,
+                                         transport=httpx.MockTransport(handler)))
+        with pytest.raises(KeyboardInterrupt if failure is KeyboardInterrupt else BatchPaused):
+            checkpoint.run("sample", "B3", lambda: _llm_trajectory(case, case, "E003", "B3", llm))
+        assert len(sent) == checkpoint.used == slots
+        assert len(llm.attempt_log) == slots - 1
+        assert [tuple(row) for row in db.execute("SELECT retry, ended IS NULL FROM requests ORDER BY id")] == (
+            [(0, 0)] * (slots - 1) + [(int(when == "retry"), 1)]
+        )
+        state, result, meter, error = db.execute("SELECT state, result, meter, error FROM attempts").fetchone()
+        assert state == "interrupted" and result is None and "private" not in error
+        assert (json.loads(meter)["llm_calls"] if meter else 0) == slots - 1
+    check_selection_checkpoint(tmp_path, binding, resume=True)
+    with open_checkpoint(tmp_path, plan, resume=True, max_requests=slots) as (db, budget):
+        for retry, reason in ((False, "retry_failed_required"), (True, "request_budget")):
+            checkpoint = TrajectoryCheckpoint(db, tmp_path, plan, budget, None, retry)
+            assert checkpoint.used == slots
+            with pytest.raises(BatchPaused, match=reason):
+                checkpoint.run("sample", "B3", lambda: pytest.fail("spent slot reissued"))
 
 
 def test_deleted_receipt_cannot_reset_budget_before_dns(pilot_release, tmp_path, monkeypatch):

@@ -38,7 +38,8 @@ class RoleModel:
 
     def metadata(self) -> dict:
         return {
-            **self.config.model_dump(include=_CONFIG_FIELDS),
+            # Serialize float defaults just like explicit values before computing plan digests.
+            **self.config.model_dump(mode="json", include=_CONFIG_FIELDS),
             "response_format_mode": self.response_format_mode,
             "thinking_mode": self.thinking_mode,
             "prompt_version": prompt_version(self.response_format_mode),
@@ -85,7 +86,12 @@ def check_role_retries(path: Path, expected: int):
 def load_role_configs(path: Path, *, defaults: dict, environ: Mapping[str, str | None]
                       ) -> tuple[dict[str, RoleModel], list[dict]]:
     """Validate all five resolved roles locally. Diagnostics contain only recognized fields."""
-    overrides = _role_overrides(path)
+    return resolve_role_configs(_role_overrides(path), defaults=defaults, environ=environ)
+
+
+def resolve_role_configs(overrides: dict, *, defaults: dict, environ: Mapping[str, str | None] | None
+                         ) -> tuple[dict[str, RoleModel], list[dict]]:
+    """Resolve one validated snapshot. None skips credentials, an empty mapping still requires keys."""
     base = _canonical_fields({key: value for key, value in defaults.items() if key in _OVERRIDE_FIELDS})
     configs = {}
     issues = []
@@ -94,13 +100,13 @@ def load_role_configs(path: Path, *, defaults: dict, environ: Mapping[str, str |
         values = {**base, **_canonical_fields(data)}
         role_issues = []
         env_name = values.get("api_key_env")
-        key = (environ.get(env_name) or "").strip() if isinstance(env_name, str) else ""
-        if not key:
+        key = (environ.get(env_name) or "").strip() if environ is not None and isinstance(env_name, str) else ""
+        if (environ is not None and not key) or not isinstance(env_name, str) or not env_name.strip():
             role_issues.append({"field": "api_key_env", "reason": "missing"})
         try:
             config = LLMConfigInput.model_validate({
                 **{k: v for k, v in values.items() if k in _CONFIG_FIELDS},
-                "api_key": SecretStr(key),
+                "api_key": SecretStr(key) if key else None,
             })
             if "base_url" in data and "api_key_env" not in data:
                 # Changing the recipient of a credential needs an explicit env binding.

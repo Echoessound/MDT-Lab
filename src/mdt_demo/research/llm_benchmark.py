@@ -31,6 +31,7 @@ from .provider import (
     default_response_format,
     is_deepseek_endpoint,
     prompt_version,
+    validation_counts,
 )
 from .provider_config import LLMConfigInput, ProviderError, resolve_addresses
 from .role_models import RoleLLMDispatcher, RoleModel, role_model_metadata
@@ -416,6 +417,7 @@ def run_g01_smoke_suite(
     transport_retries: int = 1,
     role_configs: dict[str, RoleModel] | None = None,
     role_llm_factory: Callable[[], RunLLM | RoleLLMDispatcher] | None = None,
+    observer=None,
 ) -> dict:
     """Execute the Plan G01 / S1 end-to-end LLM compatibility & smoke validation suite."""
     suite_started = time.monotonic()
@@ -451,21 +453,7 @@ def run_g01_smoke_suite(
 
     cases_by_id = {case.case_id: case for case in seed_cases()}
     runs: list[dict] = []
-    agg_telemetry = {
-        "first_attempt_calls": 0,
-        "first_attempt_valid": 0,
-        "first_attempt_schema_failures": 0,
-        "first_attempt_truncation_failures": 0,
-        "first_attempt_evidence_failures": 0,
-        "first_attempt_http_or_refusal_failures": 0,
-        "first_attempt_candidate_citations": 0,
-        "first_attempt_valid_citations": 0,
-        "first_attempt_candidate_claims": 0,
-        "first_attempt_valid_claims": 0,
-        "retry_recovered": 0,
-        "final_valid_calls": 0,
-        "final_failed_calls": 0,
-    }
+    agg_telemetry = validation_counts()
     for case_id, trigger_id, description in G01_SMOKE_SCENARIOS:
         if sleep_seconds > 0 and runs:
             time.sleep(sleep_seconds)
@@ -479,11 +467,14 @@ def run_g01_smoke_suite(
                              mode="llm", routing_mode="event")
         started = time.monotonic()
         try:
-            report = execute(case, request, f"g01_{case_id}_{trigger_id}", lambda *args: None, lambda: False, llm=run_llm)
+            emit = observer.event if observer is not None else lambda *args: None
+            report = execute(case, request, f"g01_{case_id}_{trigger_id}", emit, lambda: False, llm=run_llm)
         finally:
             run_llm.close()
         wall_ms = round((time.monotonic() - started) * 1000, 2)
         audit = audit_temporal_boundary(case, report)
+        if observer is not None:
+            observer.scenario(report, audit)
         telemetry = run_llm.validation_summary()
         for k in agg_telemetry:
             agg_telemetry[k] += telemetry[k]

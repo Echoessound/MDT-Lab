@@ -208,6 +208,8 @@ class TrajectoryCheckpoint:
     def before_request(self, retry):
         if self.attempt_id is None:
             raise RuntimeError("missing active trajectory")
+        if self.request_id is not None:
+            raise BatchPaused("unconfirmed_request")
         if self.used >= self.budget:
             raise BatchPaused("request_budget")
         with self.db:
@@ -267,19 +269,21 @@ class TrajectoryCheckpoint:
         self.executed += 1
         try:
             result = execute()
+            if self.request_id is not None:
+                raise BatchPaused("unconfirmed_request")
             state = "completed" if result["status"] == "completed" else "failed"
             with self.db:
                 self.db.execute("UPDATE attempts SET state=?, ended=?, result=?, error=? WHERE id=?",
                                 (state, _now(), encoded(result), result.get("error_code"), self.attempt_id))
             return result
         except (BatchPaused, KeyboardInterrupt, Exception) as exc:
-            state = ("paused" if isinstance(exc, BatchPaused) else
-                     "interrupted" if isinstance(exc, KeyboardInterrupt) else "failed")
+            state = ("interrupted" if self.request_id is not None or isinstance(exc, KeyboardInterrupt) else
+                     "paused" if isinstance(exc, BatchPaused) else "failed")
             # Never persist exception text, which may contain a provider body or credentials.
             with self.db:
                 self.db.execute("UPDATE attempts SET state=?, ended=?, error=? WHERE id=?",
                                 (state, _now(), type(exc).__name__, self.attempt_id))
-            if state == "failed":
+            if not isinstance(exc, (BatchPaused, KeyboardInterrupt)):
                 raise BatchPaused("trajectory_exception") from exc
             raise
         finally:

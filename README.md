@@ -171,6 +171,8 @@ V0.3 已实现服务端 OpenAI 兼容 Chat Completions 适配器。证据口径�
 
 ### DeepSeek 三场景联调
 
+首次使用时，可先按[G01 联调留证与复算](docs/G01联调留证与复算.md)在新目录执行 `.venv/bin/python -B scripts/rehearse_g01_evidence.py --output-dir outputs/g01_rehearsal`。它只使用合成输入与本地模拟传输。`--mode preflight --check-smoke` 在不读取凭据的情况下测算各角色的请求与输出上限。获批的三场景联调可用 `--expected-smoke-plan-sha256` 绑定执行前的计划，保存逐次记录与汇总报告，再用 `scripts/verify_g01_evidence.py` 离线复算。下方为保留的普通配置检查与汇总模式。
+
 2026-11-25 核对的 OpenAI 兼容地址为 `https://api.deepseek.com`，Flash 模型名为 `deepseek-flash`。项目在此端点发送 `thinking.type=disabled`，为短结构化回复预留输出预算。以下命令只检查本机配置。密钥可通过 `DEEPSEEK_API_KEY` 进程环境变量提供，也可保存在仓库已忽略的本机 `.env` 中，此时加上 `--env-file .env`。[官方接入参数](https://api-docs.deepseek.com/zh-cn/) · [JSON Output](https://api-docs.deepseek.com/zh-cn/guides/json_mode/) · [思考模式](https://api-docs.deepseek.com/zh-cn/guides/thinking_mode/)
 
 ```sh
