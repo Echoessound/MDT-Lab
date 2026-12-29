@@ -321,33 +321,29 @@ export function ResearchReportPage() {
                 <dd>{consensusQuery.data.consensus_score.toFixed(3)}（修改意见 {consensusQuery.data.opinions_revised_count} 次）</dd>
               </div>
             </dl>
-            <p className="muted">
-              系统会优先对比同一时期有效的最新事实，避免把不同日期的正常病情变化误当成分歧。
-              {consensusQuery.data.historical_trajectory_claim_agreement_rate !== undefined && (
-                <>
-                  {' '}历史全轨迹一致率：
-                  {consensusQuery.data.historical_trajectory_claim_agreement_rate === null
-                    ? '不适用'
-                    : `${(consensusQuery.data.historical_trajectory_claim_agreement_rate * 100).toFixed(1)}%${consensusQuery.data.historical_trajectory_matched_claim_pairs !== undefined && consensusQuery.data.historical_trajectory_comparable_claim_pairs !== undefined ? `（${consensusQuery.data.historical_trajectory_matched_claim_pairs}/${consensusQuery.data.historical_trajectory_comparable_claim_pairs}）` : ''}`}
-                  。
-                </>
-              )}
-            </p>
+            {consensusQuery.data.historical_trajectory_claim_agreement_rate !== undefined && (
+              <small className="muted">
+                全轨迹一致率：
+                {consensusQuery.data.historical_trajectory_claim_agreement_rate === null
+                  ? '不适用'
+                  : `${(consensusQuery.data.historical_trajectory_claim_agreement_rate * 100).toFixed(1)}%${consensusQuery.data.historical_trajectory_matched_claim_pairs !== undefined && consensusQuery.data.historical_trajectory_comparable_claim_pairs !== undefined ? `（${consensusQuery.data.historical_trajectory_matched_claim_pairs}/${consensusQuery.data.historical_trajectory_comparable_claim_pairs}）` : ''}`}
+              </small>
+            )}
           </section>
         )}
         {temporalAuditQuery.data && (
           <section className="panel">
             <div className="workspace-section-heading">
               <div>
-                <h2>信息范围核查（未使用未来资料）</h2>
-                <p className="muted">本次仅使用前 {temporalAuditQuery.data.allowed_event_count} 条记录（共 {temporalAuditQuery.data.original_event_count} 条），已屏蔽后续 {temporalAuditQuery.data.excluded_future_event_count} 条</p>
+                <h2>防泄漏核查</h2>
+                <p className="muted">可见 {temporalAuditQuery.data.allowed_event_count} / {temporalAuditQuery.data.original_event_count} 条 · 屏蔽 {temporalAuditQuery.data.excluded_future_event_count} 条</p>
               </div>
               <span className={`pill ${temporalAuditQuery.data.passed ? 'status-completed' : 'status-failed'}`}>
-                {temporalAuditQuery.data.passed ? '核查通过 · 无未来信息泄漏' : `发现 ${temporalAuditQuery.data.leaked_count} 项越界`}
+                {temporalAuditQuery.data.passed ? '无泄漏' : `${temporalAuditQuery.data.leaked_count} 项越界`}
               </span>
             </div>
             <details className="workspace-advanced" open={!temporalAuditQuery.data.passed || undefined}>
-              <summary>查看详细核查条目（{temporalAuditQuery.data.checks.length} 项）</summary>
+              <summary>核查明细（{temporalAuditQuery.data.checks.length}）</summary>
               <div className="workspace-table-scroll">
                 <table className="workspace-table">
                   <thead>

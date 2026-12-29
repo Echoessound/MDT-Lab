@@ -115,7 +115,6 @@ export function ModelProfiles({ scope, status, shared, agents, dirtyConnection, 
           {drafts[''] ? '继续新建方案' : '新建方案'}</button>
       </div>
     </div>
-    <p className="model-context">选择用于{scopeName(scope)}的连接。启用后的参数用于下次新建运行。</p>
 
     {openPrompt && <form className="research-form profile-edit-form" aria-label="保存原连接" onSubmit={event => {
       event.preventDefault();

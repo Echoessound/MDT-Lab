@@ -34,13 +34,8 @@ export function AgentHubPage() {
     <header className="page-heading">
       <div>
         <h1>会诊看板</h1>
-        <p>直观查看各科室讨论进度、意见分歧与安全提示</p>
       </div>
-      <div className="button-group">
-        <Link className="button secondary" to="/research/orchestration"><Icon name="route" size={15} />自定义流程</Link>
-        <Link className="button secondary" to="/settings/models"><Icon name="settings" size={15} />模型配置</Link>
-        <Link className="button primary" to="/">病例库 <Icon name="arrow" size={15} /></Link>
-      </div>
+      <Link className="button primary" to="/">病例库 <Icon name="arrow" size={15} /></Link>
     </header>
     {runs.isPending ? <Loading /> : runs.isError ? <ErrorState error={runs.error} retry={() => void runs.refetch()} /> :
       runs.data.length || selected ? <>

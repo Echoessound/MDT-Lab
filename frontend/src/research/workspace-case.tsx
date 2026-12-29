@@ -315,7 +315,7 @@ function CaseWorkspace({ id }: { id: string }) {
         <section className="panel workspace-case-brief">
           <div>
             <h2>审阅问题</h2>
-            <p>{item.current_question || '截至所选病程截点，核对临床、影像与病理资料是否完整且内部一致。'}</p>
+            <p>{item.current_question || '核对截至当前时点的资料完备性与一致性。'}</p>
           </div>
           <label className="workspace-version-select">
             当前版本
@@ -336,15 +336,15 @@ function CaseWorkspace({ id }: { id: string }) {
           <section className="panel timeline-scrubber-panel" aria-label="病程时间点滑轨">
             <div className="scrubber-header">
               <span>
-                <strong>时间点选择</strong>
+                <strong>时间轴</strong>
                 {' · '}
                 {pinnedTrigger
-                  ? `仅使用前 ${pinnedIdx + 1} 条（共 ${item.timeline.length} 条）`
-                  : `已包含全部 ${item.timeline.length} 条记录`}
+                  ? `${pinnedIdx + 1} / ${item.timeline.length} 条`
+                  : `共 ${item.timeline.length} 条`}
               </span>
               {pinnedTrigger && (
                 <button type="button" className="text-link" onClick={() => update({ trigger: '' })}>
-                  查看全部
+                  重置
                 </button>
               )}
             </div>
@@ -413,66 +413,65 @@ function CaseWorkspace({ id }: { id: string }) {
 
       <aside className="panel workspace-launch">
         <div className="section-heading">
-          <h2>发起多科会诊</h2>
+          <h2>发起会诊</h2>
           <span className="pill outline">v{item.version}</span>
         </div>
         <form className="research-form" onSubmit={event => { event.preventDefault(); if (canStart) start.mutate(undefined); }}>
           <div className="workspace-trigger">
-            <span>{pinnedTrigger ? `截止时间点 · ${pinnedTrigger.event_id}` : `默认截止最新记录 · ${effectiveTrigger.event_id}`}</span>
+            <span>{pinnedTrigger ? `截止 · ${pinnedTrigger.event_id}` : `最新 · ${effectiveTrigger.event_id}`}</span>
             <strong>{effectiveTrigger.title}</strong>
             <small>{effectiveTrigger.occurred_at} · {eventNames[effectiveTrigger.event_type]}</small>
             {pinnedTrigger && (
               <button type="button" className="text-link" onClick={() => update({ trigger: '' })}>
-                改回全部病程
+                重置
               </button>
             )}
             {view !== 'timeline' && (
               <button type="button" className="text-link" onClick={() => update({ view: '' })}>
-                回到病程选择时间点 <Icon name="arrow" size={12} />
+                去病程选时间点 <Icon name="arrow" size={12} />
               </button>
             )}
           </div>
 
           <label>
-            科室分配方式
+            科室分配
             <select value={routingMode} onChange={event => update({ routing: event.target.value === 'event' ? '' : event.target.value })}>
-              <option value="event">按事件自动选科室（推荐）</option>
-              <option value="adaptive">按风险动态增补科室</option>
-              <option value="fixed">固定全部四科室</option>
+              <option value="event">按事件选科（默认）</option>
+              <option value="adaptive">按风险增补</option>
+              <option value="fixed">全部四科</option>
             </select>
           </label>
 
           <div className="workspace-routing">
-            <span>本次参与科室（{routing.data?.selected_agents.length ?? 0} / 4 个）</span>
+            <span>参与科室（{routing.data?.selected_agents.length ?? 0} / 4）</span>
             {routing.data ? (
               <div>{routing.data.selected_agents.map(role => <span key={role}>{roleNames[role]}</span>)}</div>
             ) : (
-              <p>{routing.isError ? '科室规则读取失败' : '正在分配科室…'}</p>
+              <p>{routing.isError ? '读取失败' : '计算中…'}</p>
             )}
           </div>
 
           <label>
             运行方式
             <select value={mode} onChange={event => update({ mode: event.target.value === 'llm' ? 'llm' : '', scenario: '' })}>
-              <option value="mock">本地模拟（免配置密钥）</option>
-              <option value="llm" disabled={!modelsReady}>大模型分析{modelsReady ? '' : '（需先配置密钥）'}</option>
+              <option value="mock">本地模拟</option>
+              <option value="llm" disabled={!modelsReady}>大模型{modelsReady ? '' : '（未配置）'}</option>
             </select>
           </label>
 
           <div className="llm-readiness-box" data-ready={modelsReady}>
             <span>
-              <strong>{modelsReady ? '大模型已就绪' : '暂未配置大模型密钥'}</strong>
-              {' · '}
-              {modelsReady ? '可切换为大模型真实推演' : '可直接用本地模拟体验完整流程'}
+              <strong>{modelsReady ? '模型已就绪' : '未配密钥'}</strong>
+              {modelsReady ? '' : ' · 可用本地模拟'}
             </span>
             <Link className="text-link" to="/settings/models">
-              {modelsReady ? '模型配置' : '去配置'} <Icon name="arrow" size={12} />
+              配置 <Icon name="arrow" size={12} />
             </Link>
           </div>
 
           {mode === 'mock' && (
             <details className="workspace-advanced" open={scenario !== 'standard' || undefined}>
-              <summary>模拟压力测试场景{scenario !== 'standard' ? ` · ${scenarioNames[scenario]}` : ''}</summary>
+              <summary>模拟测试场景{scenario !== 'standard' ? ` · ${scenarioNames[scenario]}` : ''}</summary>
               <label className="sr-only" htmlFor="case-scenario">规则场景</label>
               <select id="case-scenario" value={scenario} onChange={event => update({ scenario: event.target.value === 'standard' ? '' : event.target.value })}>
                 {Object.entries(scenarioNames).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
@@ -482,17 +481,14 @@ function CaseWorkspace({ id }: { id: string }) {
 
           {!regCheck.runnable && (
             <span className="pill status-failed">
-              早于入组登记 ({regCheck.registrationEventId ?? 'A0'}) · 暂不可发起
+              早于入组 ({regCheck.registrationEventId ?? 'A0'}) · 暂不可发起
             </span>
           )}
           {scenarioBlocked && <span className="pill status-warning">模拟分歧至少需要 2 个科室</span>}
           <InlineError error={routing.error || models.error || start.error} />
-          <p className="workspace-boundary">
-            仅可见前 {pinnedIdx >= 0 ? pinnedIdx + 1 : item.timeline.length}/{item.timeline.length} 条记录（截至 {effectiveTrigger.event_id}）
-          </p>
           <button type="submit" className="button primary full" disabled={!canStart}>
             <Icon name="play" size={15} />
-            {start.isPending ? '正在开始分析…' : '开始多科会诊'}
+            {start.isPending ? '启动中…' : '开始会诊'}
           </button>
           <div className="launch-footer-links">
             <Link

@@ -239,9 +239,9 @@ function BatchEvaluationView({
       <section className="panel exp-control-panel">
         <div className="workspace-section-heading">
           <div>
-            <h2>选择对比病例</h2>
+            <h2>评测病例</h2>
             <p className="muted">
-              已选 {selectedIds.length} 份（单次最多 {maxBatchCases} 份 · 当前库共 {cases.length} 份）
+              已选 {selectedIds.length} / {maxBatchCases} 例（全库 {cases.length} 例）
             </p>
           </div>
           <div className="button-group">
@@ -259,7 +259,7 @@ function BatchEvaluationView({
             </select>
             <button type="button" className="button primary" disabled={busy || selectedIds.length === 0} onClick={onRun}>
               <Icon name="play" size={15} />
-              {busy ? '正在对比…' : `开始对比（${selectedIds.length} 份）`}
+              {busy ? '对比中…' : `开始对比（${selectedIds.length} 例）`}
             </button>
           </div>
         </div>
@@ -290,7 +290,7 @@ function BatchEvaluationView({
         </div>
 
         <details className="workspace-advanced">
-          <summary>按编号搜索或微调勾选病例（展示匹配前 60 份，防止列表过长）</summary>
+          <summary>搜索或微调（前 60 例）</summary>
           <div className="workspace-toolbar">
             <label className="workspace-search">
               <span className="sr-only">搜索对比病例</span>
@@ -302,7 +302,7 @@ function BatchEvaluationView({
               />
             </label>
             <span className="workspace-meta">
-              匹配 {filteredPickCases.total} 份，显示前 {filteredPickCases.rows.length} 份
+              匹配 {filteredPickCases.total} 例 · 显示 {filteredPickCases.rows.length} 例
             </span>
           </div>
           <div className="exp-case-chips" role="group" aria-label="选择参与评测的病例">
@@ -326,23 +326,20 @@ function BatchEvaluationView({
           <div className="telemetry-grid">
             <div className="telemetry-card stagger-item" style={{ '--stagger-i': 0 } as React.CSSProperties}>
               <span>对比规模</span>
-              <strong>{evaluation.family_count} 例患者 <small>/ {evaluation.scenario_count} 时间点</small></strong>
-              <p>{evaluation.scenario_count * evaluation.methods.length} 条分析记录</p>
+              <strong>{evaluation.family_count} 例 <small>/ {evaluation.scenario_count} 时间点</small></strong>
             </div>
             <div className="telemetry-card stagger-item accent" style={{ '--stagger-i': 1 } as React.CSSProperties}>
               <span>自动选科节省调用</span>
               <strong>{b3 ? `${b3.call_saving_vs_fixed_pct}%` : '—'}</strong>
-              <p>均值 {b3?.avg_calls ?? 0} vs 全员 {evaluation.methods.find(m => m.method_id === 'A3')?.avg_calls ?? 0} 次</p>
+              <p>均值 {b3?.avg_calls ?? 0} vs {evaluation.methods.find(m => m.method_id === 'A3')?.avg_calls ?? 0} 次</p>
             </div>
             <div className="telemetry-card stagger-item" style={{ '--stagger-i': 2 } as React.CSSProperties}>
-              <span>历史记忆带来的改变</span>
+              <span>记忆影响</span>
               <strong>{evaluation.memory_impact_scenarios ?? '—'} <small>/ {evaluation.scenario_count}</small></strong>
-              <p>有连续病历记忆前后结论发生变化的节点</p>
             </div>
             <div className="telemetry-card stagger-item" style={{ '--stagger-i': 3 } as React.CSSProperties}>
-              <span>已有参考答案</span>
+              <span>已有参考</span>
               <strong>{evaluation.annotated_scenario_count} <small>/ {evaluation.scenario_count}</small></strong>
-              <p>{referenceSource === 'merged' ? '多人共识优先' : '仅单人标注'}</p>
             </div>
           </div>
 
@@ -700,7 +697,6 @@ export function ExperimentsPage() {
       <header className="workspace-heading">
         <div>
           <h1>对比实验</h1>
-          <p>批量对比 8 种分析方案表现，或填写人工参考答案</p>
         </div>
       </header>
 

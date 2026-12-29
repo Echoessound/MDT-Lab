@@ -7,7 +7,7 @@ import { researchKeys } from './query-keys';
 import { terminal } from './realtime';
 import type { CaseIndexItem, ResearchCase, Run } from './schemas';
 import { PageLinks, pageSlice, useWorkspaceParams } from './workspace-controls';
-import { caseBaselineHint, clinicalCaseTitle, modeNameZh, routingModeNameZh } from './zh-dict';
+import { clinicalCaseTitle, modeNameZh, routingModeNameZh } from './zh-dict';
 
 const kindLabels = { synthetic: '合成场景', public_research: '公开队列', mixed: '混合扩展' };
 const modeLabel = (run: Run) => modeNameZh(run.mode);
@@ -31,7 +31,7 @@ function RegistryRows({ items, details, runs }: { items: CaseIndexItem[]; detail
   const { search } = useLocation();
   return <div className="workspace-table-scroll"><table className="workspace-table case-register">
     <caption className="sr-only">病例目录</caption>
-    <thead><tr><th scope="col">病例 / 摘要</th><th scope="col">来源</th><th scope="col">事件</th><th scope="col">进度</th><th scope="col">操作</th></tr></thead>
+    <thead><tr><th scope="col">病例</th><th scope="col">来源</th><th scope="col">记录</th><th scope="col">状态</th><th scope="col">操作</th></tr></thead>
     <tbody>{items.map(item => {
       const detail = details.get(item.case_id);
       const last = detail?.timeline.at(-1);
@@ -42,16 +42,15 @@ function RegistryRows({ items, details, runs }: { items: CaseIndexItem[]; detail
       return <tr key={item.case_id}>
         <td>
           <Link className="case-id-title" to={casePath(item.case_id)} state={{ librarySearch: search }}>{item.case_id}</Link>
-          <span className="case-clinical-name">{title}</span>
-          <small>{detail ? `${sexName(detail.patient.sex)} · ${detail.patient.age} 岁 · ` : ''}{item.disease}</small>
+          <small>{detail ? `${sexName(detail.patient.sex)} · ${detail.patient.age} 岁 · ` : ''}{title}</small>
         </td>
         <td>
           <span className={`workspace-type kind-${item.case_kind}`}>{kindLabels[item.case_kind]}</span>
-          <small className="workspace-version">v{item.version}</small>
+          {item.version > 1 && <small className="workspace-version">v{item.version}</small>}
         </td>
         <td>
           <span className="workspace-number">{item.event_count}</span>
-          <small>{last ? `${last.occurred_at} (${last.event_id})` : item.last_date || '—'}</small>
+          <small>{last ? last.occurred_at : item.last_date || '—'}</small>
         </td>
         <td>
           {activeRun ? (
@@ -59,7 +58,7 @@ function RegistryRows({ items, details, runs }: { items: CaseIndexItem[]; detail
               <Status status={activeRun.status} />
               <small>
                 <Link className="text-link" to={runPath(activeRun.run_id)}>
-                  {stageNames[activeRun.stage] ?? activeRun.stage} · {activeRun.trigger_event_id}
+                  {stageNames[activeRun.stage] ?? activeRun.stage}
                 </Link>
               </small>
             </div>
@@ -68,30 +67,18 @@ function RegistryRows({ items, details, runs }: { items: CaseIndexItem[]; detail
               {latestRun.safety ? <DecisionBadge decision={latestRun.safety.decision} /> : <Status status={latestRun.status} />}
               <small>
                 <Link className="text-link" to={latestRun.report_ready ? `${runPath(latestRun.run_id)}/report` : runPath(latestRun.run_id)}>
-                  {latestRun.trigger_event_id} · {caseRuns.length} 次
+                  {caseRuns.length} 次记录
                 </Link>
               </small>
             </div>
           ) : (
-            <div className="case-progress-cell">
-              <span className="pill outline">尚未分析</span>
-              {detail && <small>{caseBaselineHint(detail)}</small>}
-            </div>
+            <span className="muted">未分析</span>
           )}
         </td>
         <td>
-          <div className="table-quick-links">
-            <Link className="text-link" to={casePath(item.case_id)} state={{ librarySearch: search }}>进入会诊</Link>
-            <Link className="text-link" to={`${casePath(item.case_id)}?view=workflow`} state={{ librarySearch: search }}>资料概况</Link>
-            {last && (
-              <Link
-                className="text-link"
-                to={`/research/experiments?view=annotate&scenario=${encodeURIComponent(`${item.case_id}:v${item.version}:${last.event_id}`)}`}
-              >
-                人工标注
-              </Link>
-            )}
-          </div>
+          <Link className="text-link" to={casePath(item.case_id)} state={{ librarySearch: search }}>
+            会诊 <Icon name="arrow" size={12} />
+          </Link>
         </td>
       </tr>;
     })}</tbody>
@@ -134,44 +121,35 @@ export function ResearchHome() {
   const activeRuns = runs.data?.filter(r => !terminal(r.status)).length ?? 0;
   const totalRuns = runs.data?.length ?? 0;
   const firstCaseHref = cases.data[0] ? casePath(cases.data[0].case_id) : '/research/datasets';
-  const totalCutoffs = cases.data.reduce((sum, item) => sum + item.event_count, 0);
   const ag = agreement.data;
 
   const pipelineSteps = [
     {
-      step: '第一步 · 准备病例',
-      title: `共 ${cases.data.length} 份病例`,
-      desc: `已整理 ${totalCutoffs} 个随访时间点，支持导入更多公开数据集`,
-      status: '就绪',
+      step: '1 · 准备病例',
+      title: `${cases.data.length} 例`,
       href: '/research/datasets',
-      cta: '去导入数据',
+      cta: '导入数据',
       isNext: false,
     },
     {
-      step: '第二步 · 发起会诊',
-      title: activeRuns > 0 ? `${activeRuns} 项正在分析` : `${totalRuns} 次分析记录`,
-      desc: '选择任意随访时间点，让多科室 AI 只基于当时可见资料进行讨论',
-      status: activeRuns > 0 ? '执行中' : '核心步骤',
+      step: '2 · 发起会诊',
+      title: activeRuns > 0 ? `${activeRuns} 进行中` : `${totalRuns} 次记录`,
       href: firstCaseHref,
-      cta: '打开首份病例',
+      cta: '选择病例',
       isNext: true,
     },
     {
-      step: '第三步 · 人工标注',
-      title: ag ? `${ag.multi_rated_scenarios} 条已核对 · ${ag.unadjudicated_disputes} 条待裁决` : '填写人工参考答案',
-      desc: '由研究人员独立填写标准结论，并对多人意见不一致的条目进行裁决',
-      status: ag && ag.unadjudicated_disputes > 0 ? '待裁决' : '参考标准',
+      step: '3 · 人工标注',
+      title: ag ? `${ag.multi_rated_scenarios} 已核 · ${ag.unadjudicated_disputes} 待裁` : '参考标注',
       href: '/research/experiments?view=annotate',
-      cta: '填写参考答案',
+      cta: '填写答案',
       isNext: false,
     },
     {
-      step: '第四步 · 方法对比',
-      title: '8 种方案评测',
-      desc: '批量对比不同分析策略的准确率与安全表现，一键导出汇总结果表',
-      status: '实验汇总',
+      step: '4 · 方法对比',
+      title: '8 种方案',
       href: '/research/experiments',
-      cta: '查看对比结果',
+      cta: '查看对比',
       isNext: false,
     },
   ];
@@ -179,28 +157,23 @@ export function ResearchHome() {
   return <div className="page-enter research-page workspace-page">
     <header className="workspace-heading">
       <div>
-        <h1>病例工作台</h1>
-        <p>共 {cases.data.length} 份病例 · {activeRuns > 0 ? `${activeRuns} 项分析中` : `已完成 ${totalRuns} 次会诊`} · <Link className="text-link" to="/roadmap">新手不知道从哪开始？看使用指南</Link></p>
+        <h1>病例库</h1>
+        <p>{cases.data.length} 例 · {activeRuns > 0 ? `${activeRuns} 进行中` : `${totalRuns} 次会诊`}</p>
       </div>
-      <div className="button-group">
-        <Link className="button secondary" to="/research/experiments"><Icon name="route" size={16} />对比实验</Link>
-        <Link className="button primary" to="/research/datasets"><Icon name="download" size={16} />导入数据</Link>
-      </div>
+      <Link className="button primary" to="/research/datasets"><Icon name="download" size={16} />导入数据</Link>
     </header>
-    <section className="panel research-pipeline-panel" aria-label="快速开始四步流程">
+    <section className="panel research-pipeline-panel" aria-label="四步流程">
       <div className="workspace-section-heading">
-        <h2>快速开始 · 四步完成研究流程</h2>
-        <Link className="text-link" to="/roadmap">查看使用指南 <Icon name="arrow" size={14} /></Link>
+        <h2>四步流程</h2>
+        <Link className="text-link" to="/roadmap">使用指南 <Icon name="arrow" size={14} /></Link>
       </div>
       <div className="research-pipeline-strip">
         {pipelineSteps.map(item => (
           <Link key={item.step} to={item.href} className={`pipeline-step-card ${item.isNext ? 'is-next' : ''}`}>
             <div className="pipeline-step-top">
               <span className="dag-step-num">{item.step}</span>
-              <span className="pill outline">{item.status}</span>
             </div>
             <strong className="workspace-number">{item.title}</strong>
-            <p>{item.desc}</p>
             <span className="pipeline-step-cta">{item.cta} <Icon name="arrow" size={12} /></span>
           </Link>
         ))}
@@ -237,13 +210,13 @@ export function ResearchHistoryPage() {
   });
   const page = pageSlice(matches, Number(params.get('page')));
   return <div className="page-enter research-page workspace-page">
-    <header className="workspace-heading"><div><h1>审阅记录</h1><p>共保存 {query.data.length} 次分析 · {query.data.filter(run => !terminal(run.status)).length} 次正在运行</p></div><Link className="button primary" to="/">挑选病例发起会诊 <Icon name="arrow" size={15} /></Link></header>
+    <header className="workspace-heading"><div><h1>审阅记录</h1><p>{query.data.length} 条{query.data.filter(run => !terminal(run.status)).length > 0 ? ` · ${query.data.filter(run => !terminal(run.status)).length} 进行中` : ''}</p></div><Link className="button primary" to="/">挑选病例 <Icon name="arrow" size={15} /></Link></header>
     <section className="panel workspace-registry" aria-label="运行队列"><div className="workspace-toolbar">
       <label className="workspace-search"><span className="sr-only">查找运行</span><input type="search" placeholder="搜索记录编号、病例编号或时间点…" value={keyword} onChange={event => update({ q: event.target.value, page: '' })} /></label>
       <select aria-label="运行状态" value={status} onChange={event => update({ status: event.target.value, page: '' })}>{Object.entries(stateFilters).map(([value, name]) => <option value={value} key={value}>{name}</option>)}</select>
-      <select aria-label="运行方式" value={mode} onChange={event => update({ mode: event.target.value, page: '' })}><option value="">全部运行方式</option><option value="mock">本地模拟（免密钥）</option><option value="llm">大模型分析</option></select>
+      <select aria-label="运行方式" value={mode} onChange={event => update({ mode: event.target.value, page: '' })}><option value="">全部运行方式</option><option value="mock">本地模拟</option><option value="llm">大模型分析</option></select>
     </div>
-    {matches.length ? <div className="workspace-table-scroll"><table className="workspace-table runs-register"><caption className="sr-only">运行结果</caption><thead><tr><th>记录编号 / 关联病例</th><th>选定时间点</th><th>运行方式与科室分工</th><th>状态</th><th>创建时间</th><th>查看</th></tr></thead><tbody>
+    {matches.length ? <div className="workspace-table-scroll"><table className="workspace-table runs-register"><caption className="sr-only">运行结果</caption><thead><tr><th>记录 / 病例</th><th>时间点</th><th>方式</th><th>状态</th><th>时间</th><th>操作</th></tr></thead><tbody>
       {page.rows.map(run => <tr key={run.run_id}>
         <td><Link className="workspace-row-title" state={{ historySearch }} to={runPath(run.run_id)}>#{shortId(run.run_id)}</Link><code>{run.case_id} · v{run.case_version}</code></td>
         <td><code>{run.trigger_event_id}</code></td>

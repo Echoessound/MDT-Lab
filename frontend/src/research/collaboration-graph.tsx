@@ -132,8 +132,7 @@ export function CollaborationGraph({ run, onEvidence }: GraphProps) {
   return <section className="panel console-graph" aria-label="会诊流程">
     <div className="model-section-heading">
       <div>
-        <h2>会诊流程图</h2>
-        <p className="muted">点击下方任意环节，查看该步骤的意见与依据</p>
+        <h2>会诊流程</h2>
       </div>
       <span className="pill outline">{run.mode === 'mock' ? '本地模拟' : '大模型分析'}</span>
     </div>

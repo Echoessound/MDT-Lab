@@ -165,11 +165,11 @@ export function DatasetPage() {
     returnToSource();
   };
   return <div className="research-page page-enter dataset-console">
-    <header className="page-heading"><div><h1>导入病例数据</h1><p>从公开医学队列或本地文件导入病例，系统会自动整理时间顺序并校验完整性</p></div>
+    <header className="page-heading"><div><h1>导入病例数据</h1></div>
       <div className="button-group">
-        <a className="button secondary" href="/api/v2/datasets/records/export.json" download><Icon name="download" size={15} />导出登记清单</a>
-        <a className="button secondary" href="/api/v2/datasets/template?source=tcga_cbioportal_tsv" download><Icon name="download" size={15} />下载 TCGA 模板</a>
-        <a className="button secondary" href="/api/v2/datasets/template" download><Icon name="download" size={15} />下载 JSON 模板</a>
+        <a className="button secondary" href="/api/v2/datasets/records/export.json" download><Icon name="download" size={15} />登记清单</a>
+        <a className="button secondary" href="/api/v2/datasets/template?source=tcga_cbioportal_tsv" download><Icon name="download" size={15} />TCGA 模板</a>
+        <a className="button secondary" href="/api/v2/datasets/template" download><Icon name="download" size={15} />JSON 模板</a>
       </div>
     </header>
     <div className="dataset-source-grid" hidden={!!preview || !!imported}>

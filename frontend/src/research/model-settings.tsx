@@ -47,9 +47,8 @@ export function ModelSettingsPage() {
     <header className="page-heading">
       <div>
         <h1>大模型配置</h1>
-        <p>可设置统一默认模型，也可为不同科室单独指定模型</p>
       </div>
-      <Link className="button secondary" to="/research/agents"><Icon name="network" size={15} />返回会诊看板</Link>
+      <Link className="button secondary" to="/research/agents"><Icon name="network" size={15} />会诊看板</Link>
     </header>
     {shared.isPending || agents.isPending ? <Loading /> : shared.isError || agents.isError ?
       <ErrorState error={shared.error ?? agents.error} retry={() => { void shared.refetch(); void agents.refetch(); }} /> :

@@ -24,9 +24,8 @@ export const formatValue = (value: unknown) => formatFactValue(value);
 export function InlineError({ error }: { error: unknown }) { return error ? <div className="inline-error" role="alert">{error instanceof Error ? error.message : '操作失败，请重试。'}</div> : null; }
 
 export function RoutingPanel({ routing }: { routing: Routing }) {
-  return <section className="panel routing-panel"><div className="section-heading"><h2>专科动态调度方案</h2><span className="pill soft">已调度 {routing.selected_agents.length} / {roleOrder.length} 个专科</span></div>
-    <div className="routing-grid">{roleOrder.map(role => { const selected = routing.selected_agents.includes(role); return <div className={`routing-role ${selected ? 'selected-role' : ''}`} key={role}><span className="routing-mark"><Icon name={selected ? 'check' : 'stop'} size={17} /></span><div><strong>{roleNames[role]}</strong><small>{selected ? '参与本次协同审阅' : '本次自动跳过（节省调用）'}</small>{routing.reasons.filter(reason => reason.agent_id === role).map(reason => <p key={reason.rule_id}>{reason.description}<code>{ruleIdLabel(reason.rule_id)}</code></p>)}</div></div>; })}</div>
-    <div className="subtle-note">路由策略：{routing.strategy_version.includes('adaptive') ? '纵向风险效用自适应路由' : routing.reasons.some(r => r.rule_id === 'fixed_all') ? '固定全员对照' : '按事件驱动路由'} · 触发截点 {routing.trigger_event_id} · 仅被调度的专科计入有效覆盖率分母。</div>
+  return <section className="panel routing-panel"><div className="section-heading"><h2>参与科室</h2><span className="pill soft">{routing.selected_agents.length} / {roleOrder.length} 科</span></div>
+    <div className="routing-grid">{roleOrder.map(role => { const selected = routing.selected_agents.includes(role); return <div className={`routing-role ${selected ? 'selected-role' : ''}`} key={role}><span className="routing-mark"><Icon name={selected ? 'check' : 'stop'} size={17} /></span><div><strong>{roleNames[role]}</strong><small>{selected ? '参与' : '跳过'}</small>{routing.reasons.filter(reason => reason.agent_id === role).map(reason => <p key={reason.rule_id}>{reason.description}<code>{ruleIdLabel(reason.rule_id)}</code></p>)}</div></div>; })}</div>
   </section>;
 }
 
@@ -55,11 +54,11 @@ export function OpinionView({ opinion, onEvidence }: { opinion: Opinion; onEvide
 }
 
 export function SafetyPanel({ safety, evidence = [], onEvidence }: { safety: Safety; evidence?: Evidence[]; onEvidence: (value: Evidence) => void }) {
-  return <section className={`panel safety-panel safety-${safety.status}`}><div className="section-heading"><h2>证据链与资料完备性门控</h2><DecisionBadge decision={safety.decision} /></div>
-    <div className="safety-verdict"><Icon name={safety.status === 'passed' ? 'check' : 'alert'} /><strong>{{ passed: '全部门控规则核验通过，可进入人工资料复核', needs_information: '存在关键临床资料缺口，需补充资料后再审', blocked: '存在未解分歧、非法证据或节点故障，安全门控已阻断放行' }[safety.status]}</strong></div>
+  return <section className={`panel safety-panel safety-${safety.status}`}><div className="section-heading"><h2>安全与完备性</h2><DecisionBadge decision={safety.decision} /></div>
+    <div className="safety-verdict"><Icon name={safety.status === 'passed' ? 'check' : 'alert'} /><strong>{{ passed: '核验通过，可进入复核', needs_information: '资料待补齐', blocked: '存在分歧或异常，已暂缓' }[safety.status]}</strong></div>
     <div className="safety-checks">{safety.checks.map((check, index) => <div className={`safety-check check-${check.status}`} key={`${check.code}-${index}`}><Icon name={check.status === 'passed' ? 'check' : 'alert'} size={17} /><div><strong>{check.message}</strong><code>{safetyCheckLabel(check.code)}</code><EvidenceButtons evidence={evidence.filter(item => check.evidence_ids.includes(item.evidence_id))} onSelect={onEvidence} /></div><span className="check-status">{{ passed: '通过', warning: '待补', blocked: '阻断' }[check.status]}</span></div>)}</div>
-    {safety.missing_information.length > 0 && <div className="safety-notes"><h3>待补充临床资料清单</h3><ul>{safety.missing_information.map(value => <li key={value}><strong>{factKeyLabel(value)}</strong> <small className="muted">({value})</small></li>)}</ul></div>}
-    {safety.warnings.length > 0 && <div className="safety-notes"><h3>系统边界与核查提示</h3><ul>{safety.warnings.map(value => <li key={value}>{value}</li>)}</ul></div>}
+    {safety.missing_information.length > 0 && <div className="safety-notes"><h3>待补资料</h3><ul>{safety.missing_information.map(value => <li key={value}><strong>{factKeyLabel(value)}</strong> <small className="muted">({value})</small></li>)}</ul></div>}
+    {safety.warnings.length > 0 && <div className="safety-notes"><h3>提示</h3><ul>{safety.warnings.map(value => <li key={value}>{value}</li>)}</ul></div>}
   </section>;
 }
 

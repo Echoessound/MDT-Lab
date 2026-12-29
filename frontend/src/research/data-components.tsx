@@ -8,7 +8,7 @@ const safeUrl = (url: string | null) => url && /^https?:\/\//i.test(url) ? url :
 
 export function CaseSources({ item }: { item: ResearchCase }) {
   return <section className="panel source-panel">
-    <div className="section-heading"><h2>数据来源与合规溯源</h2><span className="pill outline">{caseKindName[item.case_kind]}</span></div>
+    <div className="section-heading"><h2>资料来源</h2><span className="pill outline">{caseKindName[item.case_kind]}</span></div>
     {item.provenance.map(source => <details key={source.source_name} open>
       <summary><strong>{sourceNameLabel(source.source_name)}</strong> · 版本 {source.dataset_version}</summary>
       <dl className="dataset-properties">
@@ -21,8 +21,8 @@ export function CaseSources({ item }: { item: ResearchCase }) {
     </details>)}
     {item.data_notes.map(note => <p className="subtle-note" key={note}>{note}</p>)}
     {!!item.unplaced_records.length && <details open>
-      <summary>未定位时间戳的关联临床资料（{item.unplaced_records.length} 组）</summary>
-      <p className="subtle-note">这些资料缺少可核实的可用日期，仅供来源核查。历史审阅和自动补齐均使用截至触发事件已有日期的记录。</p>
+      <summary>未定位时间戳的关联记录（{item.unplaced_records.length} 组）</summary>
+      <p className="subtle-note">无确切日期记录，不进入历史会诊输入。</p>
       {item.unplaced_records.map(record => <div className="unplaced-record" key={record.record_id}>
         <h3>{record.title}</h3>
         <dl className="event-facts">{Object.entries(record.facts).map(([key, value]) => <div key={key}><dt>{factKeyLabel(key)}</dt><dd>{formatFactValue(value)}</dd></div>)}</dl>

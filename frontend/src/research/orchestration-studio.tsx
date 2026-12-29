@@ -1023,7 +1023,6 @@ export function OrchestrationStudioPage() {
       <header className="page-heading">
         <div>
           <h1>自定义会诊流程</h1>
-          <p>按需添加或修改参与讨论的科室角色、连接流程步骤与人工确认环节，并预览生成的报告</p>
         </div>
         <div className="button-group">
           <Link className="button secondary" to="/research/agents"><Icon name="network" size={15} />返回会诊看板</Link>
