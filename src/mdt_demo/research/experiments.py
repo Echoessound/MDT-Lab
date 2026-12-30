@@ -12,7 +12,7 @@ from pydantic import Field, ValidationError, __version__ as pydantic_version
 
 from mdt_demo import schemas as base_schemas
 from mdt_demo.api_schemas import APIError
-from mdt_demo.research import blind_review, datasets, engine, evaluation, schemas, seeds, workflow_designer
+from mdt_demo.research import blind_review, canonical_rules, datasets, engine, evaluation, schemas, seeds, workflow_designer
 from mdt_demo.research.schemas import ResearchCase
 
 
@@ -58,7 +58,7 @@ def plan_batch(cases, dataset, trigger_scope):
                 "frozen_input_sha256": digest(frozen.model_dump(mode="json")),
             })
 
-    modules = (base_schemas, datasets, engine, schemas, seeds, workflow_designer, sys.modules[__name__])
+    modules = (base_schemas, canonical_rules, datasets, engine, schemas, seeds, workflow_designer, sys.modules[__name__])
     return {
         "protocol": "mdt-mock-batch-v1", "mode": "mock", "mock_scenario": "standard",
         "trigger_scope": trigger_scope, "cutoff_order": ["occurred_at", "event_id"],

@@ -142,3 +142,27 @@ def test_legacy_recovery_preserves_archive_and_only_allows_text_tasks(studio, bo
         chair = next(node for node in done["nodes"] if node["node_key"] == "chair_summary")
         assert "0 条事件" in chair["tool_logs"][0]["summary"]
     assert _snapshot(studio, run_id) == legacy
+
+
+@pytest.mark.parametrize("previous", [None, "canonical-mdt-rules-v2"])
+def test_review_cannot_resume_with_old_partial_readiness_logic(studio, previous):
+    run_id = _pause(studio)
+    stored = _snapshot(studio, run_id)
+    context = stored["context"]
+    assert context["canonical_rule_version"] == "canonical-mdt-rules-v3"
+    if previous is None:
+        context.pop("canonical_rule_version")
+    else:
+        context["canonical_rule_version"] = previous
+    with studio.store._lock, studio.store._db:
+        studio.store._db.execute(
+            "UPDATE workflow_runs SET input_snapshot_json=? WHERE id=?", (json.dumps(stored), run_id),
+        )
+    with pytest.raises(APIError) as blocked:
+        studio.approve_node(run_id, "chair_summary")
+    assert blocked.value.code == "LEGACY_CASE_CONTEXT"
+    assert studio.recover() == 1
+    with pytest.raises(APIError) as blocked:
+        studio.resume_run(run_id)
+    assert blocked.value.code == "LEGACY_CASE_CONTEXT"
+    assert _snapshot(studio, run_id) == stored

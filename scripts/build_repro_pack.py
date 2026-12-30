@@ -157,7 +157,7 @@ def build_repro_pack(
                 Path(__file__).resolve(), root / "src/mdt_demo/schemas.py",
                 *(root / "src/mdt_demo/research" / f"{module}.py" for module in (
                     "cohort_freeze", "cohort_split", "datasets", "schemas", "blind_review", "seeds", "engine",
-                    "temporal_audit", "evaluation", "experiments", "workflow_designer", "consensus_metrics",
+                    "temporal_audit", "evaluation", "experiments", "workflow_designer", "canonical_rules", "consensus_metrics",
                 )),
             ]
         },

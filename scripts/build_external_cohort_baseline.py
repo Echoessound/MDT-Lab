@@ -28,6 +28,7 @@ from mdt_demo.research.datasets import map_catalog_collection
 from mdt_demo.research.engine import freeze_context
 from mdt_demo.research.evaluation import METHOD_ORDER, evaluate_library
 from mdt_demo.research.experiments import digest
+from mdt_demo.research.workflow_designer import evaluate_ablation_matrix
 from scripts.export_blind_tasks import export_blind_tasks
 
 COHORT_SPECS: dict[str, tuple[str, str]] = {
@@ -86,7 +87,8 @@ def prepare_external_inputs(cohort_key: str, cohort_dir: Path, cache_dir: Path, 
 
 
 def evaluate_dev_baseline(cohort_key: str, dev_cases, dev_rows: list[dict], split: dict,
-                          source_sha256: dict[str, str], *, dataset_id: str | None = None):
+                          source_sha256: dict[str, str], *, dataset_id: str | None = None,
+                          replay_baseline: bool = False):
     """Score the exact development whitelist and serialize the two published tables."""
     dev_manifest = {r["scenario_id"]: r for r in dev_rows}
     dev_roster = {c.case_id: split["case_to_family"][c.case_id] for c in dev_cases}
@@ -103,7 +105,16 @@ def evaluate_dev_baseline(cohort_key: str, dev_cases, dev_rows: list[dict], spli
                 or row["scenario_id"] != f"{case.case_id}:v{case.version}:{trigger}"
                 or row["frozen_input_sha256"] != digest(freeze_context(case, trigger).model_dump(mode="json"))):
             raise ValueError("开发集截点与原始划分或冻结输入不符。")
-    result = evaluate_library(dev_cases, trigger_scope="all", annotations={}, case_family_map=dev_roster)
+    # Select the historical A2 scope only after verifying the entire development whitelist.
+    # The workbench and ordinary batch evaluator use the current scope by default.
+    matrices = None
+    if replay_baseline:
+        matrices = {
+            row["scenario_id"]: evaluate_ablation_matrix(case, trigger, replay_baseline=True)
+            for (case, trigger), row in zip(actual, dev_rows, strict=True)
+        }
+    result = evaluate_library(dev_cases, trigger_scope="all", annotations={}, matrices=matrices,
+                              case_family_map=dev_roster)
     if (result["execution_mode"] != "mock" or result["execution_source"] != "deterministic_rules"
             or result["annotated_scenario_count"] or result["scenario_count"] != len(dev_manifest)):
         raise ValueError("开发集基线必须为无独立标注的确定性 Mock。")
@@ -280,7 +291,7 @@ def build_external_cohort_baseline(
             "dataset_manifest": _sha256_bytes((frozen_dir / "dataset_manifest.json").read_bytes()),
             "scenario_manifest": _sha256_bytes((frozen_dir / "scenario_manifest.jsonl").read_bytes()),
             "dev_tasks": _sha256_bytes(dev_tasks_path.read_bytes()),
-        }, dataset_id=dataset.dataset_id,
+        }, dataset_id=dataset.dataset_id, replay_baseline=True,
     )
     exp_dir.mkdir(parents=True, exist_ok=True)
     for name, data in files.items():

@@ -10,15 +10,13 @@ from __future__ import annotations
 
 from collections import Counter
 
-from .canonical_rules import derive_cutoff_readiness
+from .canonical_rules import CANONICAL_RULE_VERSION, cutoff_requirements
 from .consensus_metrics import compute_specialist_utilities
 from .engine import (
     REQUIRED,
     ROUTES,
     conflict_evidence_pairs,
     conflict_fact_keys,
-    current_fact_records,
-    current_fact_values,
     execute,
     freeze_context,
     single_mock_review,
@@ -28,6 +26,8 @@ from .schemas import ROLES, ClinicalEvent, ResearchCase, RunRequest, case_with_s
 
 WORKFLOW_DESIGNER_VERSION = "case-adaptive-workflow-v2"
 IMAGING_PIPELINE_VERSION = "imaging-records-v2"
+PUBLISHED_MOCK_PROTOCOL = "mock-matrix-v2"
+MOCK_PROTOCOL = "mock-matrix-v3"
 
 FACT_LABELS_ZH: dict[str, str] = {
     "imaging_complete": "影像资料齐备",
@@ -102,13 +102,6 @@ PHASE_BY_EVENT: dict[str, str] = {
     "observation": "常规临床观察指标审阅",
 }
 
-# Only explicit, structured histology results in a dated pathology record are eligible.
-# Free text, diagnosis codes, a scan registration and unplaced cohort columns are insufficient.
-PATHOLOGY_HISTOLOGIES = {
-    "adenocarcinoma", "squamous cell carcinoma", "large cell carcinoma",
-    "肺腺癌", "腺癌", "肺鳞状细胞癌", "鳞状细胞癌", "肺大细胞癌", "大细胞癌",
-}
-HISTOLOGY_RULE = "dated_pathology_histology_v1"
 EVENT_ID_ALPHABET = "-0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ_abcdefghijklmnopqrstuvwxyz"
 
 
@@ -136,31 +129,12 @@ def _adjacent_extension_id(case: ResearchCase, trigger: ClinicalEvent) -> str | 
             return None
 
 
-def _dated_pathology_result(frozen: ResearchCase, current, latest) -> ClinicalEvent | None:
-    records = current.get("histology")
-    value = latest.get("histology")
-    if not records or not isinstance(value, str) or value.strip().casefold() not in PATHOLOGY_HISTOLOGIES:
-        return None
-    source = records[-1]
-    if source.event_type != "pathology" or any(
-        event.facts["histology_missing_reason"] and event.occurred_at >= source.occurred_at
-        for event in current.get("histology_missing_reason", [])
-    ):
-        return None
-    if any(event.facts.get("supersedes_event_id") == source.event_id for event in frozen.timeline):
-        return None
-    return source
-
-
-def infer_semantic_completeness(case: ResearchCase, trigger_event_id: str | None = None) -> dict:
+def infer_semantic_completeness(case: ResearchCase, trigger_event_id: str | None = None, *,
+                                replay_baseline: bool = False) -> dict:
     frozen = freeze_context(case, _resolve_trigger_id(case, trigger_event_id))
     trigger = frozen.timeline[-1]
     required = REQUIRED[trigger.event_type]
-    current = current_fact_records(frozen)
-    latest = current_fact_values(current)
-    strict_missing = [key for key in required if latest.get(key) is not True]
-    strict_set = set(strict_missing)
-    inferred = [item for item in derive_cutoff_readiness(frozen) if item["fact_key"] in strict_set]
+    strict_missing, inferred = cutoff_requirements(frozen, replay_baseline=replay_baseline)
 
     recommended = {item["fact_key"]: item["inferred_value"] for item in inferred}
     post_missing = [key for key in strict_missing if key not in recommended]
@@ -170,6 +144,7 @@ def infer_semantic_completeness(case: ResearchCase, trigger_event_id: str | None
     if recommended and len(case.timeline) < 1000 and has_source_slot:
         extension_id = _adjacent_extension_id(case, trigger)
     return {
+        "canonical_rule_version": CANONICAL_RULE_VERSION,
         "trigger_event_id": trigger.event_id,
         "trigger_event_type": trigger.event_type,
         "required_fields": [
@@ -195,14 +170,17 @@ def semantic_extension(case: ResearchCase, completeness: dict) -> dict:
     if not completeness["can_auto_enrich"]:
         raise ValueError("No supported semantic extension is available")
     trigger = next(event for event in case.timeline if event.event_id == completeness["trigger_event_id"])
-    rule_ids = ", ".join(dict.fromkeys(item["rule_id"] for item in completeness["semantic_inferred"]))
+    rules = "、".join(
+        f"{item['fact_key']} ← {item['rule_id']} ({', '.join(item['supporting_evidence_ids'])}，距截点 {item['source_age_days']} 天)"
+        for item in completeness["semantic_inferred"]
+    )
     return {
         "event_id": completeness["extension_event_id"], "occurred_at": trigger.occurred_at.isoformat(),
         "event_type": trigger.event_type, "title": f"基于 {trigger.event_id} 已有证据的研究标记补齐",
         "facts": completeness["recommended_facts"],
         "source_record_locator": f"{case.case_id}@v{case.version}/{trigger.event_id}",
         "source_fields": {item["fact_key"]: item["source_evidence_id"] for item in completeness["semantic_inferred"]},
-        "time_note": f"按 {rule_ids or HISTOLOGY_RULE} 派生；与触发事件同日，技术排序紧随该截点。",
+        "time_note": f"派生依据 {rules}。与触发事件同日，技术排序紧随该截点。",
     }
 
 
@@ -486,10 +464,11 @@ def _plurality(opinions: list[dict]) -> str | None:
 
 
 def _mock_trajectory(case: ResearchCase, trigger_id: str, method_id: str, *,
-                     routing: str = "event", discussion: bool = True) -> dict:
+                     routing: str = "event", discussion: bool = True, replay_baseline: bool = False) -> dict:
     request = RunRequest(case_id=case.case_id, case_version=case.version, trigger_event_id=trigger_id,
                          mode="mock", routing_mode=routing)
-    report = execute(case, request, method_id, lambda *args: None, lambda: False, allow_discussion=discussion)
+    report = execute(case, request, method_id, lambda *args: None, lambda: False,
+                     allow_discussion=discussion, replay_baseline=replay_baseline)
     successful_calls = len(report["initial_opinions"]) + sum(
         record["after"] is not None for record in report["discussion_records"]
     )
@@ -525,7 +504,8 @@ def _method_row(method_id: str, name: str, category: str, strategy: str, trace: 
     }
 
 
-def evaluate_ablation_matrix(case: ResearchCase, trigger_event_id: str | None = None) -> dict:
+def evaluate_ablation_matrix(case: ResearchCase, trigger_event_id: str | None = None, *,
+                             replay_baseline: bool = False) -> dict:
     """Paired deterministic process checks. No model endpoint or reference labels are used."""
     target_id = _resolve_trigger_id(case, trigger_event_id)
     frozen = freeze_context(case, target_id)
@@ -542,12 +522,12 @@ def evaluate_ablation_matrix(case: ResearchCase, trigger_event_id: str | None = 
     no_discussion = _mock_trajectory(frozen, target_id, "A4", discussion=False)
 
     # Future event IDs and timeline capacity must not influence this offline extension.
-    completeness = infer_semantic_completeness(frozen, target_id)
+    completeness = infer_semantic_completeness(frozen, target_id, replay_baseline=replay_baseline)
     semantic = shared
     semantic_note = "当前截点无可写入的派生版本，沿用 B3 的输入和读数。"
     if completeness["can_auto_enrich"]:
         enriched, extension_id = build_semantic_version(frozen, completeness)
-        semantic = _mock_trajectory(enriched, extension_id, "A2")
+        semantic = _mock_trajectory(enriched, extension_id, "A2", replay_baseline=replay_baseline)
         semantic_note = f"在内存中追加有来源的派生事件 {extension_id}，按扩展截点复核资料。"
 
     methods = [
@@ -568,7 +548,9 @@ def evaluate_ablation_matrix(case: ResearchCase, trigger_event_id: str | None = 
                     "相对 B3 仅关闭讨论轮次，保留初审分歧检测和最终门控。", gate=True),
     ]
     return {
-        "protocol_version": "mock-matrix-v2", "execution_mode": "mock",
+        "protocol_version": PUBLISHED_MOCK_PROTOCOL if replay_baseline else MOCK_PROTOCOL,
+        "canonical_rule_version": CANONICAL_RULE_VERSION,
+        "execution_mode": "mock",
         "case_id": case.case_id, "case_version": case.version, "trigger_event_id": target_id,
         "visible_events": len(frozen.timeline), "methods": methods,
         "fixed_total_calls": fixed["agent_calls"], "routed_total_calls": shared["agent_calls"],

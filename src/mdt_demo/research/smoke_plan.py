@@ -19,7 +19,7 @@ _ROOT = Path(__file__).resolve().parents[3]
 _IMPLEMENTATION = (
     "scripts/run_llm_benchmark.py", "src/mdt_demo/schemas.py",
     *(f"src/mdt_demo/research/{module}.py" for module in (
-        "smoke_plan", "smoke_evidence", "llm_benchmark", "engine", "schemas", "seeds", "provider",
+        "smoke_plan", "smoke_evidence", "llm_benchmark", "engine", "canonical_rules", "schemas", "seeds", "provider",
         "provider_config", "agent_settings", "role_models", "consensus_metrics", "temporal_audit", "experiments",
     )),
 )

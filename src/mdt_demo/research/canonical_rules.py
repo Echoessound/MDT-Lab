@@ -5,12 +5,13 @@ records its exact `source_event_id`, `source_evidence_id`, and `rule_id`.
 """
 from __future__ import annotations
 
+from collections.abc import Callable
 import math
 
-from .engine import current_fact_records, current_fact_values
+from .engine import REQUIRED, current_fact_records, current_fact_values
 from .schemas import ClinicalEvent, ResearchCase
 
-CANONICAL_RULE_VERSION = "canonical-mdt-rules-v2"
+CANONICAL_RULE_VERSION = "canonical-mdt-rules-v3"
 
 PATHOLOGY_HISTOLOGIES = {
     "adenocarcinoma",
@@ -28,6 +29,24 @@ PATHOLOGY_HISTOLOGIES = {
     "非小细胞肺癌",
 }
 ADEQUATE_IMAGE_QUALITY = {"充分", "adequate", "diagnostic", "good", "pass"}
+_PLACEHOLDERS = {
+    "", "-", "--", "unknown", "na", "n/a", "none", "null", "missing", "not tested", "not collected",
+    "not available", "not reported", "not assessed", "not done", "pending", "indeterminate",
+    "未知", "不详", "待定", "缺失", "未记录", "未检测", "待检测", "待判读", "待评估", "待报告", "未判读",
+}
+# Exact release vocabulary and unambiguous structured equivalents. Free-text
+# substring matching cannot distinguish progression from an unresolved suspicion.
+_PROGRESSION = {
+    "首次报告进展", "既往已报告进展，本次出现新部位", "进展", "疾病进展", "确认进展", "已进展",
+    "progression", "yes", "true", "progressed",
+}
+_NO_PROGRESSION = {
+    "无疾病证据或无进展证据", "无进展", "未进展", "未见进展", "未见疾病进展", "无疾病进展",
+    "no", "false", "no progression", "no_progression_recorded",
+}
+_PRIOR_PROGRESSION = {"既往已报告进展，本次无新部位"}
+_ASSESSMENT_FIELDS = ("progression_assessment", "progression_status")
+_ASSESSMENT_TYPES = {"follow_up", "progression", "recurrence"}
 
 FACT_LABELS_ZH: dict[str, str] = {
     "imaging_complete": "影像资料齐备",
@@ -61,191 +80,244 @@ def _has_newer_missing_reason(
     )
 
 
-def _valid_active_source(
-    frozen: ResearchCase,
-    current: dict[str, list[ClinicalEvent]],
-    superseded: set[str],
-    field: str,
-) -> ClinicalEvent | None:
-    records = current.get(field)
-    if not records:
-        return None
-    source = records[-1]
-    if source.event_id in superseded:
-        return None
-    if _has_newer_missing_reason(current, field, source):
-        return None
-    return source
+def _extension(event: ClinicalEvent) -> bool:
+    return event.source == "research_scenario_generator" and bool(event.source_fields)
 
 
-def derive_cutoff_readiness(frozen: ResearchCase) -> list[dict]:
-    """Derive canonical REQUIRED readiness items strictly from dated facts in `frozen`."""
-    current = current_fact_records(frozen)
+def _dependencies(key: str, field: str) -> tuple[str, ...]:
+    if key == "imaging_complete" and field.startswith("lung_suv_peak_"):
+        return ("pet_completed",)
+    if key == "observation_reviewed" and field == "clinical_stage_iib_or_iii":
+        return ("pathologically_proven_nsclc",)
+    return ()
+
+
+def expire_derived_markers(
+    frozen: ResearchCase, groups: dict[str, list[ClinicalEvent]], *, replay_baseline: bool = False,
+) -> None:
+    """Recheck saved markers against the original facts, including those written by older releases."""
+    if not any(_extension(event) for event in frozen.timeline):
+        return
+    pending = {}
+    for key in sorted(FACT_LABELS_ZH.keys() & groups.keys()):
+        markers = [event for event in groups[key] if _extension(event) and key in event.source_fields]
+        if markers:
+            pending[key] = markers
+            direct = [event for event in groups[key] if event not in markers]
+            if direct:
+                groups[key] = direct
+            else:
+                del groups[key]
+    if not pending:
+        return
+
+    # Never let a marker serve as its own justification. A new suggestion backed by a
+    # different record may be offered separately, but it cannot validate the old one.
+    support = {item["fact_key"]: item for item in _derive_from_records(frozen, groups, replay_baseline)}
+    positions = {event.event_id: index for index, event in enumerate(frozen.timeline)}
+    replaced = _superseded_ids(frozen)
+    for key, markers in pending.items():
+        item = support.get(key)
+        if item is None:
+            continue
+        for marker in markers:
+            if (marker.event_id not in replaced and marker.facts[key] is True
+                    and marker.source_fields[key] == item["source_evidence_id"]
+                    and positions[item["source_event_id"]] < positions[marker.event_id]):
+                groups.setdefault(key, []).append(marker)
+
+
+def _result_text(value: object) -> bool:
+    return isinstance(value, str) and value.strip().casefold() not in _PLACEHOLDERS
+
+
+def _assessment(value: object) -> str | None:
+    if isinstance(value, str):
+        normalized = value.strip().casefold()
+        if normalized in _PROGRESSION:
+            return "progression"
+        if normalized in _NO_PROGRESSION:
+            return "negative"
+        if normalized in _PRIOR_PROGRESSION:
+            return "prior"
+    return None
+
+
+def _image_field(event: ClinicalEvent, active: Callable[[str], bool]) -> str | None:
+    """Choose the exact supporting field, including dependencies for a PET read."""
+    facts = event.facts
+    if facts.get("pet_completed") is False:
+        return None
+    quality = facts.get("image_quality")
+    if (isinstance(quality, str) and quality.strip().casefold() in ADEQUATE_IMAGE_QUALITY
+            and active("image_quality")):
+        return "image_quality"
+    if facts.get("pet_completed") is True and active("pet_completed"):
+        for field in ("lung_suv_peak_assessment_1", "lung_suv_peak_assessment_2"):
+            value = facts.get(field)
+            if (type(value) is int or (type(value) is float and math.isfinite(value))) and active(field):
+                return field
+    if _result_text(facts.get("radiology_impression")) and active("radiology_impression"):
+        return "radiology_impression"
+    return None
+
+
+def derive_cutoff_readiness(frozen: ResearchCase, *, replay_baseline: bool = False) -> list[dict]:
+    """Derive supported booleans from a frozen prefix. Only pinned Mock replay uses v2 record scope."""
+    return _derive_from_records(frozen, current_fact_records(frozen), replay_baseline)
+
+
+def _derive_from_records(
+    frozen: ResearchCase, current: dict[str, list[ClinicalEvent]], replay_baseline: bool,
+) -> list[dict]:
     latest = current_fact_values(current)
     superseded = _superseded_ids(frozen)
     derived: dict[str, dict] = {}
 
-    def register(key: str, rule_id: str, source: ClinicalEvent, field: str, reason: str) -> None:
+    def active(event: ClinicalEvent, field: str) -> bool:
+        return (field in latest and event in current[field] and event.event_id not in superseded
+                and not _has_newer_missing_reason(current, field, event))
+
+    def newest(kinds: set[str]) -> ClinicalEvent | None:
+        # Do not fall through to a previous date after withdrawal of the latest record.
+        day = None
+        for event in reversed(frozen.timeline):
+            if event.event_type in kinds and not _extension(event):
+                if day is not None and event.occurred_at != day:
+                    break
+                day = event.occurred_at
+                if event.event_id not in superseded:
+                    return event
+        return None
+
+    def register(key: str, rule: str, source: ClinicalEvent, field: str, reason: str) -> None:
         if key in current or f"{key}_missing_reason" in current:
             return
+        refs = [f"{source.event_id}:{name}" for name in (field, *_dependencies(key, field))]
+        if superseded and any(
+            event.event_id in superseded and _extension(event) and event.source_fields.get(key) == refs[0]
+            for event in frozen.timeline
+        ):
+            return
+        days = (frozen.timeline[-1].occurred_at - source.occurred_at).days
+        timing = ""
+        if key == "imaging_complete" and frozen.timeline[-1].event_type == "follow_up":
+            timing = f"该影像记录距随访截点 {days} 天，是否适用于本次随访仍需人工核对。"
         derived[key] = {
             "fact_key": key,
             "fact_label": FACT_LABELS_ZH.get(key, key),
             "inferred_value": True,
             "confidence": "derived",
-            "rule_id": rule_id,
+            "rule_id": rule,
             "source_event_id": source.event_id,
-            "source_evidence_id": f"{source.event_id}:{field}",
-            "reason": reason,
+            "source_evidence_id": refs[0],
+            "supporting_evidence_ids": refs,
+            "source_age_days": days,
+            "reason": f"{source.occurred_at} {reason}（{'、'.join(refs)}）。{timing}",
         }
 
-    # 1. pathology_confirmed
-    hist_val = latest.get("histology")
-    if isinstance(hist_val, str) and hist_val.strip().casefold() in PATHOLOGY_HISTOLOGIES:
-        src = _valid_active_source(frozen, current, superseded, "histology")
-        if src is not None and src.event_type == "pathology":
-            register(
-                "pathology_confirmed",
-                "dated_pathology_histology_v1",
-                src,
-                "histology",
-                f"{src.occurred_at} 的病理事件载有明确组织学分型，依据 {src.event_id}:histology 映射研究资料标记。",
-            )
-        elif src is not None and src.event_type == "diagnosis":
-            register(
-                "pathology_confirmed",
-                "dated_nsclc_histology_dx_v1",
-                src,
-                "histology",
-                f"{src.occurred_at} 带时间戳诊断事件载有明确组织学分型（{hist_val}），依据 {src.event_id}:histology 映射病理确诊标记。",
-            )
-    if "pathology_confirmed" not in derived and latest.get("pathologically_proven_nsclc") is True:
-        src = _valid_active_source(frozen, current, superseded, "pathologically_proven_nsclc")
-        if src is not None:
-            register(
-                "pathology_confirmed",
-                "acrin_a0_path_proven_v1",
-                src,
-                "pathologically_proven_nsclc",
-                f"{src.occurred_at} 入组登记已核验组织学确诊 NSCLC，依据 {src.event_id}:pathologically_proven_nsclc 映射病理确诊标记。",
-            )
+    pathology = newest({"pathology"})
+    hist = latest.get("histology")
+    if isinstance(hist, str) and hist.strip().casefold() in PATHOLOGY_HISTOLOGIES:
+        source = current["histology"][-1]
+        if active(source, "histology"):
+            if source is pathology:
+                register("pathology_confirmed", "dated_pathology_histology_v1", source, "histology",
+                         "病理事件载有明确组织学分型")
+            elif source.event_type == "diagnosis" and pathology is None:
+                register("pathology_confirmed", "dated_nsclc_histology_dx_v1", source, "histology",
+                         "诊断事件载有明确组织学分型")
 
-    # 2. imaging_complete (requires image quality / quantitative read or explicit radiology impression; mere scan registration is insufficient)
-    for ev in reversed(frozen.timeline):
-        if ev.event_type != "imaging" or ev.event_id in superseded:
-            continue
-        if ev.facts.get("imaging_complete") is False:
-            break
-        quality = ev.facts.get("image_quality")
-        quality_ok = isinstance(quality, str) and quality.strip().casefold() in ADEQUATE_IMAGE_QUALITY
-        has_suv = any(
-            isinstance(ev.facts.get(k), (int, float)) and not isinstance(ev.facts.get(k), bool) and math.isfinite(ev.facts.get(k))
-            for k in ("lung_suv_peak_assessment_1", "lung_suv_peak_assessment_2")
-        )
-        has_impression = isinstance(ev.facts.get("radiology_impression"), str) and bool(ev.facts["radiology_impression"].strip())
-        if quality_ok or (ev.facts.get("pet_completed") is True and has_suv) or has_impression:
-            field = "image_quality" if quality_ok else ("lung_suv_peak_assessment_1" if "lung_suv_peak_assessment_1" in ev.facts else ("lung_suv_peak_assessment_2" if "lung_suv_peak_assessment_2" in ev.facts else "radiology_impression"))
-            if not _has_newer_missing_reason(current, field, ev):
-                register(
-                    "imaging_complete",
-                    "dated_imaging_interpretation_v1",
-                    ev,
-                    field,
-                    f"{ev.occurred_at} 影像判读已归档且质量/定量指标可核验（{ev.event_id}:{field}）。",
-                )
+    proven = "pathologically_proven_nsclc"
+    stage = "clinical_stage_iib_or_iii"
+    if latest.get(proven) is True:
+        source = current[proven][-1]
+        if source.event_type == "observation" and active(source, proven):
+            if pathology is None and "pathology_confirmed" not in derived:
+                register("pathology_confirmed", "acrin_a0_path_proven_v1", source, proven,
+                         "入组登记已核验组织学确诊 NSCLC")
+            if ((replay_baseline or source is newest({"observation"}))
+                    and type(source.facts.get(stage)) is bool and active(source, stage)):
+                register("observation_reviewed", "baseline_enrollment_verified_v2", source, stage,
+                         "同一入组记录载有明确分期核验项及病理确认")
+
+    # The published extension searched the visible history for a qualifying
+    # interpretation. A new scan or an inadequate new read now stops that search.
+    if replay_baseline:
+        images = [event for event in reversed(frozen.timeline)
+                  if event.event_type == "imaging" and event.event_id not in superseded]
+    else:
+        latest_image = newest({"imaging"})
+        images = [latest_image] if latest_image else []
+
+    def eligible(image: ClinicalEvent, field: str) -> bool:
+        if replay_baseline:
+            return not _has_newer_missing_reason(current, field, image)
+        return active(image, field)
+
+    for image in images:
+        field = _image_field(image, lambda key: eligible(image, key))
+        if field:
+            register("imaging_complete", "dated_imaging_interpretation_v2", image, field,
+                     "该次影像有可核验的质量记录、定量结果或判读结论")
             break
 
-    # 3. molecular_complete
-    for field in ("egfr_status", "kras_status", "alk_status"):
-        val = latest.get(field)
-        if val is None or (isinstance(val, str) and val.strip().casefold() in {"", "unknown", "na", "n/a", "not tested", "not collected"}):
-            continue
-        src = _valid_active_source(frozen, current, superseded, field)
-        if src is not None and src.event_type == "molecular_test":
-            register(
-                "molecular_complete",
-                "dated_molecular_panel_v1",
-                src,
-                field,
-                f"{src.occurred_at} 分子检测事件载有可追溯位点结果（{src.event_id}:{field}）。",
-            )
-            break
-
-    # 4. procedure_record_complete
-    for field in ("procedure_type", "path_proc_type", "surgery_site"):
-        val = latest.get(field)
-        if isinstance(val, str) and val.strip():
-            src = _valid_active_source(frozen, current, superseded, field)
-            if src is not None and src.event_type == "procedure":
-                register(
-                    "procedure_record_complete",
-                    "dated_procedure_record_v1",
-                    src,
-                    field,
-                    f"{src.occurred_at} 外科手术/有创操作记录已归档（{src.event_id}:{field}）。",
-                )
+    molecular = newest({"molecular_test"})
+    if molecular:
+        for field in ("egfr_status", "kras_status", "alk_status"):
+            value = molecular.facts.get(field)
+            if active(molecular, field) and (_result_text(value) or type(value) is bool):
+                register("molecular_complete", "dated_molecular_panel_v2", molecular, field,
+                         "本次分子检测载有可追溯位点结果")
                 break
 
-    # 5. treatment_record_complete
-    if latest.get("radiotherapy_started") is True:
-        src = _valid_active_source(frozen, current, superseded, "radiotherapy_started")
-        if src is not None and src.event_type in {"treatment", "medication"}:
-            register(
-                "treatment_record_complete",
-                "dated_treatment_record_v1",
-                src,
-                "radiotherapy_started",
-                f"{src.occurred_at} 抗肿瘤放疗执行记录已定位（{src.event_id}:radiotherapy_started）。",
-            )
-    else:
-        for field in ("agent_name", "regimen_drugs"):
-            val = latest.get(field)
-            if isinstance(val, str) and val.strip():
-                src = _valid_active_source(frozen, current, superseded, field)
-                if src is not None and src.event_type in {"treatment", "medication"}:
-                    register(
-                        "treatment_record_complete",
-                        "dated_treatment_record_v1",
-                        src,
-                        field,
-                        f"{src.occurred_at} 系统抗肿瘤治疗方案记录已定位（{src.event_id}:{field}）。",
-                    )
+    procedure = newest({"procedure"})
+    if procedure:
+        for field in ("procedure_type", "path_proc_type", "surgery_site"):
+            if _result_text(procedure.facts.get(field)) and active(procedure, field):
+                register("procedure_record_complete", "dated_procedure_record_v2", procedure, field,
+                         "本次手术或有创操作有明确记录")
+                break
+
+    treatment = newest({"treatment", "medication"})
+    if treatment:
+        if treatment.facts.get("radiotherapy_started") is True and active(treatment, "radiotherapy_started"):
+            register("treatment_record_complete", "dated_treatment_record_v2", treatment, "radiotherapy_started",
+                     "本次放疗执行记录已定位")
+        else:
+            for field in ("agent_name", "regimen_drugs"):
+                if _result_text(treatment.facts.get(field)) and active(treatment, field):
+                    register("treatment_record_complete", "dated_treatment_record_v2", treatment, field,
+                             "本次系统治疗方案记录已定位")
                     break
 
-    # 6. follow_up_complete & progression_confirmed
-    for field in ("progression_assessment", "progression_status"):
-        val = latest.get(field)
-        if isinstance(val, str) and val.strip():
-            src = _valid_active_source(frozen, current, superseded, field)
-            if src is not None and src.event_type in {"follow_up", "progression", "recurrence"}:
-                register(
-                    "follow_up_complete",
-                    "dated_followup_assessment_v1",
-                    src,
-                    field,
-                    f"{src.occurred_at} 随访评估表含明确疗效/进展结论（{src.event_id}:{field}）。",
-                )
-                low = val.strip().casefold()
-                if ("进展" in val and "无进展" not in val and "未见进展" not in val) or low in {"progression", "yes", "true", "progressed"}:
-                    register(
-                        "progression_confirmed",
-                        "dated_progression_documented_v1",
-                        src,
-                        field,
-                        f"{src.occurred_at} 随访/复发评估记录明确提示疾病进展（{src.event_id}:{field}）。",
-                    )
+    assessment = newest(_ASSESSMENT_TYPES)
+    if replay_baseline and "progression_assessment" in current:
+        assessment = current["progression_assessment"][-1]
+    if assessment and assessment.event_type in _ASSESSMENT_TYPES:
+        # Two aliases on the same day must agree. The event ID cannot resolve a contradiction.
+        readings = {
+            _assessment(event.facts[field])
+            for field in _ASSESSMENT_FIELDS for event in current.get(field, ())
+            if event.occurred_at == assessment.occurred_at and event.event_id not in superseded
+            and event.event_type in _ASSESSMENT_TYPES
+        }
+        for field in _ASSESSMENT_FIELDS:
+            result = _assessment(assessment.facts.get(field))
+            if result and readings == {result} and active(assessment, field):
+                register("follow_up_complete", "dated_followup_assessment_v2", assessment, field,
+                         "随访评估记录含明确结论")
+                if result == "progression":
+                    register("progression_confirmed", "dated_progression_documented_v2", assessment, field,
+                             "评估记录明确提示进展")
                 break
 
-    # 7. observation_reviewed
-    if latest.get("pathologically_proven_nsclc") is True and latest.get("clinical_stage_iib_or_iii") is not None:
-        src = _valid_active_source(frozen, current, superseded, "clinical_stage_iib_or_iii")
-        if src is not None and src.event_type == "observation":
-            register(
-                "observation_reviewed",
-                "baseline_enrollment_verified_v1",
-                src,
-                "clinical_stage_iib_or_iii",
-                f"{src.occurred_at} 入组基线分期与病理核验项已完整登记（{src.event_id}:clinical_stage_iib_or_iii）。",
-            )
+    return [derived[key] for key in sorted(derived)]
 
-    return [derived[k] for k in sorted(derived)]
+
+def cutoff_requirements(frozen: ResearchCase, *, replay_baseline: bool = False) -> tuple[list[str], list[dict]]:
+    """Use the same current facts and required fields for the workbench and custom workflows."""
+    latest = current_fact_values(current_fact_records(frozen))
+    missing = [key for key in REQUIRED[frozen.timeline[-1].event_type] if latest.get(key) is not True]
+    inferred = derive_cutoff_readiness(frozen, replay_baseline=replay_baseline) if missing else []
+    return missing, [item for item in inferred if item["fact_key"] in missing]

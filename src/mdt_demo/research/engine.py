@@ -116,8 +116,10 @@ def evidence_registry(case: ResearchCase) -> list[dict]:
     ).model_dump(mode="json") for event in case.timeline for key, value in event.facts.items()]
 
 
-def current_fact_records(frozen: ResearchCase) -> dict[str, list[ClinicalEvent]]:
+def current_fact_records(frozen: ResearchCase, *, replay_baseline: bool = False) -> dict[str, list[ClinicalEvent]]:
     """Keep the latest day's records per field, honoring explicit same-field corrections."""
+    from .canonical_rules import expire_derived_markers
+
     groups: dict[str, list[ClinicalEvent]] = {}
     for event in frozen.timeline:  # ResearchCase orders by date, then technical event ID.
         for key in event.facts:
@@ -143,6 +145,7 @@ def current_fact_records(frozen: ResearchCase) -> dict[str, list[ClinicalEvent]]
             except CycleError:
                 continue  # Contradictory circular corrections remain visible to the conflict gate.
             groups[key] = [record for record in records if record.event_id not in replaced]
+    expire_derived_markers(frozen, groups, replay_baseline=replay_baseline)
     return groups
 
 
@@ -159,11 +162,11 @@ def current_fact_values(groups: dict[str, list[ClinicalEvent]]) -> dict:
 def current_fact_evidence_ids(frozen: ResearchCase | dict) -> set[str]:
     """Return evidence IDs (event_id:fact_key) that remain effective at the frozen cutoff."""
     case = frozen if isinstance(frozen, ResearchCase) else ResearchCase.model_validate(frozen)
-    return {
-        f"{event.event_id}:{key}"
-        for key, events in current_fact_records(case).items()
-        for event in events
-    }
+    return _evidence_ids(current_fact_records(case))
+
+
+def _evidence_ids(current: dict[str, list[ClinicalEvent]]) -> set[str]:
+    return {f"{event.event_id}:{key}" for key, events in current.items() for event in events}
 
 
 def select_current_claims(opinion: dict, current_evidence_ids: set[str] | None) -> list[dict]:
@@ -183,8 +186,11 @@ def select_current_evidence_ids(opinion: dict, current_evidence_ids: set[str] | 
 
 
 def _review_input(frozen: ResearchCase) -> dict:
+    return _input_from_records(frozen, current_fact_records(frozen))
+
+
+def _input_from_records(frozen: ResearchCase, current: dict[str, list[ClinicalEvent]]) -> dict:
     registry = evidence_registry(frozen)
-    current = current_fact_records(frozen)
     latest = current_fact_values(current)
     trigger = frozen.timeline[-1]
     required = REQUIRED[trigger.event_type]
@@ -200,12 +206,16 @@ def _review_input(frozen: ResearchCase) -> dict:
 
 def source_conflicts(case: ResearchCase, selected: list[str]) -> list[dict]:
     """Only opposing structured facts at the latest date conflict; later updates supersede history."""
+    return _conflicts_from_records(current_fact_records(case), selected)
+
+
+def _conflicts_from_records(groups: dict[str, list[ClinicalEvent]], selected: list[str]) -> list[dict]:
     material_keys = set(key for values in REQUIRED.values() for key in values) | {
         "histology", "egfr_status", "kras_status", "alk_status",
         "pathological_t", "pathological_n", "pathological_m",
     }
     result = []
-    for key, records in current_fact_records(case).items():
+    for key, records in groups.items():
         if key not in material_keys:
             continue
         current = [event for event in records if event.facts[key] is not None]
@@ -353,8 +363,10 @@ def single_mock_review(frozen: ResearchCase) -> dict:
 
 
 def execute(case: ResearchCase, request: RunRequest, run_id: str, emit, cancelled, llm=None,
-            *, allow_discussion: bool = True) -> dict:
+            *, allow_discussion: bool = True, replay_baseline: bool = False) -> dict:
     started = time.monotonic()
+    if replay_baseline and (request.mode != "mock" or run_id != "A2" or llm is not None):
+        raise WorkflowError("invalid_mock_replay")
     if case.case_id != request.case_id or case.version != request.case_version:
         raise WorkflowError("case_version_mismatch")
     if request.mode == "llm" and llm is None:
@@ -400,13 +412,14 @@ def execute(case: ResearchCase, request: RunRequest, run_id: str, emit, cancelle
     emit("routing.completed", "ROUTING", routing)
     finish("routing", "ROUTING")
 
-    shared_input = _review_input(frozen)
+    current = current_fact_records(frozen, replay_baseline=replay_baseline)
+    shared_input = _review_input(frozen) if request.mode == "llm" else _input_from_records(frozen, current)
     # Opinions may cite a whole trajectory. Only records still in effect for
     # the same field can disagree about its state at the selected cutoff.
-    current_evidence_ids = current_fact_evidence_ids(frozen)
+    current_evidence_ids = _evidence_ids(current)
     registry = shared_input["evidence_registry"]
     missing = shared_input["missing_information"]
-    source = source_conflicts(frozen, selected)
+    source = _conflicts_from_records(current, selected)
     for tool, evidence_ids in [("case_timeline", []), ("evidence_lookup", [item["evidence_id"] for item in registry]), ("missing_fields", [])]:
         check()
         metrics["tool_calls"] += 1

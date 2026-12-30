@@ -20,8 +20,8 @@ from typing import Any
 from uuid import uuid4
 
 from ..api_schemas import APIError
-from .canonical_rules import derive_cutoff_readiness
-from .engine import REQUIRED, evidence_registry, freeze_context, source_conflicts
+from .canonical_rules import CANONICAL_RULE_VERSION, cutoff_requirements
+from .engine import REQUIRED, current_fact_evidence_ids, evidence_registry, freeze_context, source_conflicts
 from .provider import RunLLM
 from .schemas import ROLES, ResearchCase
 
@@ -68,7 +68,7 @@ RUN_FAILED = "failed"
 RUN_CANCELLED = "cancelled"
 
 CONTEXT_VERSION = "cutoff-only-v1"
-LEGACY_CASE_MESSAGE = "旧编排可能包含截点外的静态资料，原记录保留，请绑定原病例版本和截点重新运行。"
+LEGACY_CASE_MESSAGE = "旧编排的资料范围或缺件规则已更新。原记录保留，请绑定原病例版本和截点重新运行。"
 
 
 def _utcnow() -> str:
@@ -95,7 +95,10 @@ def _legacy_case_context(row: sqlite3.Row) -> bool:
     if not row["case_id"]:
         return False
     snapshot = _safe_json(row["input_snapshot_json"], {})
-    return not isinstance(snapshot, dict) or snapshot.get("context_version") != CONTEXT_VERSION
+    if not isinstance(snapshot, dict) or snapshot.get("context_version") != CONTEXT_VERSION:
+        return True
+    context = snapshot.get("context")
+    return not isinstance(context, dict) or context.get("canonical_rule_version") != CANONICAL_RULE_VERSION
 
 
 def check_persona_vars(system_prompt: str) -> None:
@@ -787,13 +790,8 @@ class OrchestrationStudio:
         trigger = frozen.timeline[-1]
         reg = evidence_registry(frozen)
         conflicts = source_conflicts(frozen, list(ROLES))
-        derived = derive_cutoff_readiness(frozen)
+        strict_missing, derived = cutoff_requirements(frozen)
         derived_keys = {item["fact_key"] for item in derived}
-        required = REQUIRED[trigger.event_type]
-        present_true = {
-            k for ev in frozen.timeline for k, v in ev.facts.items() if v is True
-        }
-        strict_missing = [k for k in required if k not in present_true]
         effective_missing = [k for k in strict_missing if k not in derived_keys]
 
         # Static demographics and the total record count need not be known at this cutoff.
@@ -807,15 +805,37 @@ class OrchestrationStudio:
             f"{json.dumps(ev.facts, ensure_ascii=False)}"
             for ev in frozen.timeline
         ]
+        references = [
+            f"{item['fact_key']} ← {item['rule_id']} ({', '.join(item['supporting_evidence_ids'])}，距截点 {item['source_age_days']} 天)"
+            for item in derived
+        ]
+        current_ids = current_fact_evidence_ids(frozen)
+        cited = [eid for item in derived for eid in item["supporting_evidence_ids"]]
+        cited.extend(ref["evidence_id"] for ref in reg
+                     if ref["evidence_id"] in current_ids and ref["fact_key"] in REQUIRED[trigger.event_type])
+        cited.extend(eid for conflict in conflicts for eid in conflict["evidence_ids"])
+        if not cited:
+            cited = [ref["evidence_id"] for ref in reg if ref["evidence_id"] in current_ids][-3:]
+        # A long chart must not crowd the actual sources out of an evidence-only node.
+        # Include all cited evidence, then fill the remaining space from the recent history.
+        selected = set(cited)
+        for item in reversed(reg):
+            if len(selected) >= 60:
+                break
+            selected.add(item["evidence_id"])
         reg_lines = [
             f"- {item['evidence_id']} => {item['quote_or_fact']} (来源: {item['source_name']})"
-            for item in reg[:60]
+            for item in reg if item["evidence_id"] in selected
         ]
+        if len(reg_lines) < len(reg):
+            reg_lines.insert(0, f"截点内共 {len(reg)} 条证据，列出 {len(reg_lines)} 条，含审阅依据和近期记录。")
         missing_summary = (
-            f"严格规则缺件={strict_missing}；可溯源派生补齐={[d['fact_key'] for d in derived]}；"
-            f"派生后仍缺={effective_missing}；同日来源冲突={len(conflicts)} 项"
+            f"严格规则缺件={strict_missing}。可溯源派生补齐={references}。"
+            f"派生后仍缺={effective_missing}。同日来源冲突={len(conflicts)} 项"
         )
         return {
+            "canonical_rule_version": CANONICAL_RULE_VERSION,
+            "review_evidence_ids": list(dict.fromkeys(cited)),
             "case_id": frozen.case_id,
             "case_version": frozen.version,
             "trigger_event_id": trigger.event_id,
@@ -868,7 +888,7 @@ class OrchestrationStudio:
         if mode == "mock":
             derived_keys = [d["fact_key"] for d in ctx["derived_readiness"]]
             conflict_cnt = len(ctx["conflicts"])
-            missing_cnt = len(ctx["strict_missing"])
+            still_missing = set(ctx["strict_missing"]).difference(derived_keys)
             reasoning = (
                 f"1. 读取角色设定「{agent['name']}」（工具集：{agent['toolset']}，输出契约：{agent['output_contract']}）。\n"
                 f"2. 核对截点上下文：{ctx['case_summary']}\n"
@@ -899,10 +919,10 @@ class OrchestrationStudio:
                     "DEFER_DECISION"
                     if conflict_cnt
                     else "NEED_MORE_INFORMATION"
-                    if (missing_cnt and not derived_keys)
+                    if still_missing
                     else "READY_FOR_REVIEW"
                 )
-                evidence_sample = [item["evidence_id"] for item in ctx["registry"][:3]]
+                evidence_sample = ctx.get("review_evidence_ids", [])
                 output_text = (
                     f"[{agent['name']}] 结论：{decision}\n"
                     f"- 关注维度：{agent['description']}\n"

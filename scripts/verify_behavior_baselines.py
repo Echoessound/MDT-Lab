@@ -7,7 +7,7 @@ import hashlib
 import json
 from pathlib import Path
 
-from mdt_demo.research import engine, seeds, temporal_audit
+from mdt_demo.research import canonical_rules, engine, seeds, temporal_audit
 from mdt_demo.research.experiments import digest
 from mdt_demo.research.schemas import ROLES
 
@@ -112,7 +112,7 @@ def verify() -> dict:
     event, fixed, *_, rejected = rows
     _check(event["frozen_input_sha256"] == fixed["frozen_input_sha256"] == rejected["frozen_input_sha256"],
            "同一截点的三次输入指纹不一致")
-    files = [Path(__file__), *(Path(m.__file__) for m in (rehearsal, engine, seeds, temporal_audit))]
+    files = [Path(__file__), *(Path(m.__file__) for m in (rehearsal, canonical_rules, engine, seeds, temporal_audit))]
     return {
         "protocol": "synthetic-behavior-v1", "mode": "mock", "dataset_version": seeds.VERSION,
         "implementation_sha256": {file.name: hashlib.sha256(file.read_bytes()).hexdigest() for file in files},
@@ -120,15 +120,9 @@ def verify() -> dict:
     }
 
 
-def markdown(result: dict) -> str:
-    rows = result["rows"]
-    event, fixed, _, persistent, conflict, rejected = rows
+def behavior_table(rows: list[dict]) -> str:
     labels = {"READY_FOR_REVIEW": "进入人工复核", "NEED_MORE_INFORMATION": "补件", "DEFER_DECISION": "暂缓"}
     lines = [
-        "# 六组行为基准复核", "",
-        "《毕业设计现状、目标与实施计划》§3.2 · 合成病例 v1 · 本地 Mock", "",
-        "六组均符合计划书预期，包括第 6 组预设的执行不完整。三个合成病例共覆盖四个不同截点。"
-        "第 1、2、6 组共用同一份冻结输入。", "",
         "| 组 | 病例 / 截点 | 调度与条件 | 可见事件 | 有效意见 / 选中 | 讨论轮数 | 角色调用 | 执行状态 | 流程结果 |",
         "|---:|---|---|---:|---:|---:|---:|---|---|",
     ]
@@ -139,7 +133,18 @@ def markdown(result: dict) -> str:
         lines.append(f"| {number} | {row['scenario_id'].replace(':v1:', ' / ')} | {mode} | {row['visible_events']} "
                      f"| {row['valid_opinions']}/{len(row['selected_agents'])} | {row['discussion_rounds']} "
                      f"| {row['agent_calls']} | `{row['status']}` | {labels[row['final_decision']]} |")
-    lines.extend([
+    return "\n".join(lines)
+
+
+def markdown(result: dict) -> str:
+    rows = result["rows"]
+    event, fixed, _, persistent, conflict, rejected = rows
+    lines = [
+        "# 六组行为基准复核", "",
+        "《毕业设计现状、目标与实施计划》§3.2 · 合成病例 v1 · 本地 Mock", "",
+        "六组均符合计划书预期，包括第 6 组预设的执行不完整。三个合成病例共覆盖四个不同截点。"
+        "第 1、2、6 组共用同一份冻结输入。", "",
+        behavior_table(rows),
         "", "## 答辩时可核对的三个问题", "",
         "**固定全员会改变这个截点的结论吗？**", "",
         f"第 1、2 组的角色调用分别为 {event['agent_calls']} 次和 {fixed['agent_calls']} 次，均需补件。"
@@ -158,7 +163,7 @@ def markdown(result: dict) -> str:
         "- 在 `mdt-demo` 根目录运行 `.venv/bin/python scripts/verify_behavior_baselines.py`。"
         "加 `--json` 可查看输入与源码指纹、关键证据编号、门控阻断项和逐组审计计数。",
         "- 缺件时的初审分歧由 Mock 脚本预设，无法据此估算真实模型的分歧频率。引用与流程核验不能证明临床有效性。", "",
-    ])
+    ]
     return "\n".join(lines)
 
 

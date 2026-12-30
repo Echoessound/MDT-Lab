@@ -92,7 +92,7 @@ def _tasks_digest(cases, rows: list[dict]) -> str:
     return digest.hexdigest()
 
 
-def reproduce(cohort: str, cache: Path, pins: dict) -> tuple[dict, dict[str, bytes]]:
+def reproduce(cohort: str, cache: Path, pins: dict, *, compare_current: bool = False) -> tuple[dict, dict[str, bytes]]:
     with TemporaryDirectory(prefix="mdt-dev-replay-") as tmp:
         if cohort == "acrin_unseen":
             specs, eligible = _acrin_inputs(cache, Path(tmp))
@@ -127,7 +127,9 @@ def reproduce(cohort: str, cache: Path, pins: dict) -> tuple[dict, dict[str, byt
             "raw_source": dataset.files[0].sha256, "dataset_manifest": hashes["dataset_manifest.json"],
             "scenario_manifest": hashes["scenario_manifest.jsonl"], "dev_tasks": tasks,
         }
-    summary, files = evaluate_dev_baseline(key, dev_cases, dev_rows, split, sources, dataset_id=dataset_id)
+    summary, files = evaluate_dev_baseline(
+        key, dev_cases, dev_rows, split, sources, dataset_id=dataset_id, replay_baseline=True,
+    )
     for name in ("paired_results.csv", "summary.json"):
         hashes[name] = _verify(pins, name, files[name])
     calls = Counter()
@@ -135,6 +137,10 @@ def reproduce(cohort: str, cache: Path, pins: dict) -> tuple[dict, dict[str, byt
         calls[row["method_id"]] += int(row["agent_calls"])
     if dict(calls) != {m["method_id"]: m["total_calls"] for m in summary["methods"]}:
         raise ReproductionError("逐截点调用合计与摘要不符。")
+    if compare_current:
+        # Never compare a new rule against an unverified baseline or publish it under the old names.
+        _, current = evaluate_dev_baseline(key, dev_cases, dev_rows, split, sources, dataset_id=dataset_id)
+        files = {**files, "current.csv": current["paired_results.csv"]}
     return {
         "cohort": cohort, "split": "dev", "families": summary["family_count"],
         "scenarios": summary["scenario_count"], "method_rows": summary["method_rows"],

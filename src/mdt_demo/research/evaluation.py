@@ -26,7 +26,9 @@ from ..schemas import Decision
 from .blind_review import conflict_reference_ids, material_from_frozen, validate_reference
 from .engine import REQUIRED, _review_input, conflict_evidence_pairs, conflict_fact_keys, freeze_context
 from .schemas import ResearchCase, Role
-from .workflow_designer import FACT_LABELS_ZH, evaluate_ablation_matrix, infer_semantic_completeness
+from .workflow_designer import (
+    FACT_LABELS_ZH, MOCK_PROTOCOL, PUBLISHED_MOCK_PROTOCOL, evaluate_ablation_matrix, infer_semantic_completeness,
+)
 
 METHOD_ORDER = ("B0", "B1", "B2", "B3", "A1", "A2", "A3", "A4")
 EXTENDED_METHOD_ORDER = (*METHOD_ORDER, "A5")
@@ -956,6 +958,8 @@ def evaluate_library(
             if len(execution_sources) != 1:
                 raise ValueError("不同执行模式或来源的矩阵应分别评分。")
             matrix_versions.add(matrix["protocol_version"])
+            if {MOCK_PROTOCOL, PUBLISHED_MOCK_PROTOCOL} <= matrix_versions:
+                raise ValueError("不同版本的 Mock 语义补齐规则须分别评分。")
             trajectories = matrix.get("trajectories") or {}
             methods_by_id = {
                 m["method_id"]: _scoring_method(m, trajectories.get(m["trajectory_id"]) or {})
@@ -970,8 +974,13 @@ def evaluate_library(
             trigger_only_missing = set(
                 _review_input(frozen.model_copy(update={"timeline": [frozen.timeline[-1]]}))["missing_information"]
             )
-            semantic_missing = (set(infer_semantic_completeness(frozen, event.event_id)["post_inference_missing"])
-                                if "A2" in methods_by_id else None)
+            semantic_missing = None
+            if "A2" in methods_by_id:
+                completeness = infer_semantic_completeness(
+                    frozen, event.event_id, replay_baseline=matrix["protocol_version"] == PUBLISHED_MOCK_PROTOCOL,
+                )
+                semantic_missing = (set(completeness["post_inference_missing"])
+                                    if completeness["can_auto_enrich"] else frozen_missing)
             b3_m = methods_by_id.get("B3")
             a3_m = methods_by_id.get("A3")
             a1_m = methods_by_id.get("A1")

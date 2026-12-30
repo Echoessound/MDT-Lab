@@ -22,7 +22,7 @@
 | GET | `/cases/{case_id}/workflow-plan` | 依据可见证据生成审阅计划、建议分工及可追溯补齐建议。实际执行的角色由 routing 接口给出。 |
 | GET | `/cases/{case_id}/longitudinal-dynamics` | 计算病例全时间轴截点的事件路由、风险自适应路由与固定全员轨迹对照及状态转移次数。 |
 | GET | `/cases/{case_id}/imaging` | 截点内的影像登记、来源列、证据编号及记录矛盾。仅有事件元数据时，像素质控状态为 `not_assessed`，DICOM、组学、分割与评分为 `null`。 |
-| GET | `/cases/{case_id}/ablation` | 执行 `mock-matrix-v2` 标准规则对照，返回 B0–B3、A1–A4 的方法条件、实际调用和标签。 |
+| GET | `/cases/{case_id}/ablation` | 执行 `mock-matrix-v3` 标准规则对照，返回 `canonical_rule_version`、B0–B3 与 A1–A4 的方法条件、实际调用和标签。 |
 | POST | `/cases/{case_id}/auto-enrich` | 按 `expected_version` 和可选 `trigger_event_id` 生成有证据依据的合成扩展版本，成功返回 201。 |
 | POST | `/runs` | 创建运行并立即返回快照，202 |
 | GET | `/runs` | 最近 100 条运行快照 |
@@ -51,7 +51,13 @@
 
 ### 截点分析与补齐
 
-工作流计划、影像登记和方法对照均接受 `version` 和 `trigger_event_id`。省略时使用最新版本或该版本末次事件，显式指定不存在的事件返回 404。补齐建议的 `source_evidence_id` 指向冻结事实，`rule_id` 标识映射规则。只有 `can_auto_enrich` 为真时才可写入。无可安全追加的事实返回 422 `NO_SUPPORTED_ENRICHMENT`，版本落后返回 409 `CASE_VERSION_CONFLICT`。当前支持从有日期的病理事件中明确且符合词表的组织学分型映射研究标记。仅有检查登记或无日期汇总时，缺件继续保留。有矛盾的分型须先复核，显式的缺失标记也会阻止自动补齐。
+工作流计划、影像登记和方法对照均接受 `version` 和 `trigger_event_id`。省略时使用最新版本或该版本末次事件，显式指定不存在的事件返回 404。工作流计划的 `completeness.canonical_rule_version` 为 `canonical-mdt-rules-v3`。`strict_missing` 列出当前必需资料中没有明确真值的字段，`semantic_inferred` 只列其中有依据的建议，`post_inference_missing` 列出假定采纳后仍缺的资料。
+
+每条建议的 `source_event_id`、`source_evidence_id` 和 `rule_id` 分别标识来源事件、主证据和映射规则。`supporting_evidence_ids` 包括主证据及其所需的其他字段。例如引用 PET 定量记录时还要核对同条记录的完成标记。`source_age_days` 为触发日减去来源日的天数，不代表临床有效期。仅登记新扫描、随访缺少本次明确评估、来源已撤回或只有无日期汇总时，相应缺件保留。明确否定进展可以证明已完成随访评估，不能据此确认进展。各字段的条件见[统一规则](../src/mdt_demo/research/canonical_rules.py)。
+
+只有 `can_auto_enrich` 为真时才可写入。无可安全追加的事实返回 422 `NO_SUPPORTED_ENRICHMENT`，版本落后返回 409 `CASE_VERSION_CONFLICT`。合成事件的 `source_fields` 保存每项主证据，`time_note` 记录规则、相关证据及时间间隔。新运行按截点重新验证已保存的派生标记。失去依据的标记退出当前有效事实，历史版本、证据及原报告保留。A2 无法追加时沿用 B3 的输入和缺件。`mock-matrix-v2` 仅用于[历史开发基线复算](reproduce.md)，两版矩阵分开评分。
+
+绑定病例的自定义编排使用同一冻结截点。模拟审阅节点遇到同日来源冲突时暂缓，部分补齐后仍有缺件时继续要求补件。`{{evidence_registry}}` 优先保留审阅依据，再用近期证据补至 60 条，发生省略时注明原数与展示数。旧快照若缺少当前截点或规则版本，`POST /orchestration/runs/{run_id}/resume` 与 `POST /orchestration/runs/{run_id}/nodes/{node_key}/approve` 返回 409 `LEGACY_CASE_CONTEXT`。历史记录保留，需绑定原病例版本和触发事件重新运行。纯文本编排不受这一限制。
 
 ### 创建运行
 
