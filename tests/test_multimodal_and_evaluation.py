@@ -111,7 +111,7 @@ def test_real_png_and_dicom_attachment_upload_deidentification_and_serving(clien
     assert content_res.content == png_bytes
     assert content_res.headers["x-content-type-options"] == "nosniff"
 
-    # 2. Valid DICOM Part 10 upload with PII stripping
+    # 2. Identity tags stay out of metadata. The downloadable original is unchanged.
     dcm_bytes = _make_dicom(include_pii=True)
     up_dcm = client.post(
         "/api/v2/cases/LUNG-SYN-001/events/E002/attachments?filename=series_01.dcm",
@@ -126,6 +126,9 @@ def test_real_png_and_dicom_attachment_upload_deidentification_and_serving(clien
     assert att_dcm["metadata"]["dicom_tags"]["columns"] == 512
     assert att_dcm["metadata"]["dicom_tags"]["slice_thickness_mm"] == 1.25
     assert "SECRET_PATIENT_NAME" not in json.dumps(att_dcm)
+    content = client.get(f"/api/v2/cases/LUNG-SYN-001/attachments/{att_dcm['attachment_id']}/content")
+    assert content.content == dcm_bytes
+    assert "SECRET_PATIENT_NAME" not in client.get("/api/v2/cases/LUNG-SYN-001/attachments").text
 
     # 3. Listing & deletion
     listed = client.get("/api/v2/cases/LUNG-SYN-001/attachments?event_id=E002").json()["data"]

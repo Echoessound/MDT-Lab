@@ -26,6 +26,7 @@ from .persistence.contracts import ResearchRepository
 from .evaluation import AnnotationStore, BlindAnnotationInput, evaluate_library
 from .media_store import MediaAttachmentStore
 from .orchestration import OrchestrationStudio
+from .temporal_audit import _same_value, audit_frozen_snapshot
 from .workbench_audit import audit_workbench_report
 from .workflow_designer import (
     design_medical_workflow,
@@ -283,6 +284,31 @@ class ResearchService:
 
     def run(self, run_id: str) -> dict:
         return self.store.run(run_id)
+
+    def frozen_run_input(self, run_id: str) -> dict:
+        """Expose only the verified request prefix, including before a report exists."""
+        request, saved = self.store.run_input(run_id)
+        snapshot = self.store.run(run_id)
+        try:
+            bound = RunRequest.model_validate(request)
+            identity = {"run_id": run_id, **json_model(bound)}
+            if any(not _same_value(snapshot.get(k), v) for k, v in identity.items()):
+                raise ValueError
+            original = ResearchCase.model_validate(self.store.case(bound.case_id, bound.case_version))
+            if original.case_id != bound.case_id or original.version != bound.case_version:
+                raise ValueError
+            require_visible_registration(original, bound.trigger_event_id)
+            frozen = freeze_context(original, bound.trigger_event_id)
+            if not audit_frozen_snapshot(original, frozen, bound.trigger_event_id)["passed"]:
+                raise ValueError
+            # Older workspaces saved the entire version. Never send that row to the browser.
+            stored = json_model(ResearchCase.model_validate(saved))
+            result = json_model(frozen)
+            if not _same_value(stored, result) and not _same_value(stored, json_model(original)):
+                raise ValueError
+        except (ValueError, WorkflowError):
+            raise APIError(409, "RUN_INPUT_UNVERIFIED", "无法核验原运行的病例版本、触发截点或冻结资料。") from None
+        return result
 
     def start(self, request: RunRequest, *, source_run_id: str | None = None) -> dict:
         payload = json_model(request)

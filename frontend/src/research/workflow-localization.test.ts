@@ -1,4 +1,7 @@
 import { describe, expect, it } from 'vitest';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { MedicalImagingWorkbench } from './workflow-visualizer';
 import { jumpResults } from '../console/navigation';
 import { researchKeys } from './query-keys';
 import { ablationMatrixSchema, agreementReportSchema, annotationSchema, blindMaterialSchema, attachmentSchema, consensusMetricsSchema, customAgentSchema, dataCapabilitySchema, imagingPipelineSchema, libraryEvaluationSchema, longitudinalDynamicsSchema, orchestrationArtifactSchema, orchestrationRunSchema, reportSchema, routingModeSchema, temporalAuditSchema, workflowPlanSchema, workflowTemplateDetailSchema } from './schemas';
@@ -26,12 +29,19 @@ describe('Chinese localization dictionary (zh-dict)', () => {
     expect(factKeyLabel('imaging_complete')).toBe('影像资料齐备');
     expect(factKeyLabel('pathology_confirmed')).toBe('病理学已确诊');
     expect(factKeyLabel('egfr_status_missing_reason')).toBe('EGFR 基因突变状态（缺失原因）');
-    expect(formatFactValue(true)).toBe('是（已确认）');
-    expect(formatFactValue(false)).toBe('否（待补齐）');
-    expect(formatFactValue(null)).toBe('未记录');
     expect(formatFactValue('Adenocarcinoma')).toBe('肺腺癌');
     expect(formatFactValue('Wildtype')).toBe('野生型（未见突变）');
     expect(formatFactValue('CT')).toBe('CT 计算机断层扫描');
+  });
+
+  it('keeps observed values separate from audit status and missing fields', () => {
+    expect([true, false, 0, 'false', null, undefined].map(formatFactValue))
+      .toEqual(['是', '否', '0', 'false', '未记录', '未记录']);
+    expect(formatFactValue('constructor')).toBe('constructor');
+    expect(factKeyLabel('toString')).toBe('toString');
+    expect(factKeyLabel('constructor_missing_reason')).toBe('constructor（缺失原因）');
+    expect(factKeyLabel('progression_assessment')).toBe('进展评估记录');
+    expect(factKeyLabel('progression_status')).toBe('进展记录状态');
   });
 
   it('translates provenance sources, checks, conflicts, nodes, tools, rules, errors and providers', () => {
@@ -147,6 +157,11 @@ describe('workflow designer, imaging pipeline, and ablation schemas', () => {
       }],
     });
     expect(imaging.studies[0].record_fields[0].evidence_id).toBe('E002:imaging_complete');
+    // No QueryClient is provided. A historical view must never mount the live attachment query.
+    const frozenImaging = renderToStaticMarkup(createElement(MedicalImagingWorkbench, { imaging }));
+    expect(frozenImaging).toContain('附件没有历史快照');
+    expect(frozenImaging).toContain('E002:imaging_complete');
+    expect(frozenImaging).not.toContain('挂载影像或报告');
     expect(imagingPipelineSchema.safeParse({
       ...imaging, studies: [{ ...imaging.studies[0], qc_status: 'passed', radiomics: { lesion_diameter_mm: 22.4 } }],
     }).success).toBe(false);

@@ -6,6 +6,7 @@ import { researchApi } from './api';
 import { AuditPanel, EvidenceDialog, InlineError, roleNames, stageNames } from './components';
 import { CollaborationGraph } from './collaboration-graph';
 import { terminal, useResearchRun, useResearchStream } from './realtime';
+import { useRunInput } from './run-input';
 import { RunProgressStrip, TabPanelTransition, WorkspaceViews } from './workspace-controls';
 import type { Evidence, Run } from './schemas';
 import { modeNameZh } from './zh-dict';
@@ -66,11 +67,7 @@ function RunMonitor({ id, onSelectRun }: { id: string; onSelectRun: (runId: stri
   const [evidence, setEvidence] = useState<Evidence>();
   const [params, setParams] = useSearchParams();
   const activeTab: 'graph' | 'audit' = params.get('view') === 'audit' ? 'audit' : 'graph';
-  const source = useQuery({
-    queryKey: ['research-case', query.data?.case_id, query.data?.case_version],
-    queryFn: () => researchApi.case(query.data!.case_id, query.data!.case_version),
-    enabled: !!query.data && !!evidence,
-  });
+  const source = useRunInput(query.data, !!evidence);
   const stop = useMutation({
     mutationFn: () => researchApi.cancel(id),
     onSuccess: value => client.setQueryData(['research-run', id], value),
@@ -138,7 +135,7 @@ function RunMonitor({ id, onSelectRun }: { id: string; onSelectRun: (runId: stri
     <TabPanelTransition tabs={monitorTabs} activeKey={activeTab}>
       {activeTab === 'audit' ? <RunAudit run={run} /> : <CollaborationGraph run={run} onEvidence={setEvidence} />}
     </TabPanelTransition>
-    {evidence && <EvidenceDialog evidence={evidence} researchCase={source.data} onClose={() => setEvidence(undefined)} />}
+    {evidence && <EvidenceDialog evidence={evidence} researchCase={source.isSuccess ? source.data : undefined} inputError={source.error} onClose={() => setEvidence(undefined)} />}
   </div>;
 }
 

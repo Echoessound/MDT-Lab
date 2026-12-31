@@ -28,7 +28,7 @@ export function ResearchRoadmapPage() {
         <dl>
           <div>
             <dt><Link to="/research/datasets">01. 队列构建与导入 <Icon name="arrow" size={13} /></Link></dt>
-            <dd>接入公开肿瘤与临床队列（TCIA NSCLC 临床 CSV、TCGA/cBioPortal 宽表 TSV、Synthea CSV ZIP）或研究 JSON，经预检核验 SHA-256 指纹后原子写入；支持为事件挂载真实去标识医学附件（剥离 DICOM 0x0010 隐私组）。</dd>
+            <dd>支持 TCIA NSCLC 临床 CSV、TCGA/cBioPortal 宽表 TSV、Synthea CSV ZIP 和研究 JSON。预检核对 SHA-256 指纹后整批写入。当前版本的全病程视图可挂载已去标识文件。DICOM 解析跳过 0x0010 组，原文件保留上传内容。</dd>
           </div>
           <div>
             <dt><Link to="/">02. 纵向截点协同审阅 <Icon name="arrow" size={13} /></Link></dt>

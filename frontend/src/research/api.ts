@@ -63,6 +63,7 @@ export const researchApi = {
   deleteAdjudication: (scenario: string) => request(`/review-panel/adjudications/${id(scenario)}`, z.object({ deleted: z.boolean(), scenario_id: z.string() }), { method: 'DELETE' }),
   runs: () => request('/runs', z.array(runSchema)),
   run: (runId: string) => request(`/runs/${id(runId)}`, runSchema),
+  runInput: (runId: string) => request(`/runs/${id(runId)}/input`, caseSchema),
   start: (value: RunRequest) => request('/runs', runSchema, body(value)),
   cancel: (runId: string) => request(`/runs/${id(runId)}/cancel`, runSchema, body({})),
   rerun: (runId: string) => request(`/runs/${id(runId)}/rerun`, runSchema, body({})),

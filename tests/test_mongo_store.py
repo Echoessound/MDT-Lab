@@ -302,6 +302,7 @@ def test_mongo_application_import_run_audit_and_settings_survive_restart(mongo, 
     with TestClient(create_app(tmp_path, storage_config=config, event_delay=0)) as client:
         assert client.get("/api/v2/settings/agents/oncology").json()["data"]["has_api_key"]
         assert client.get(f"/api/v2/runs/{run_id}/report").json()["data"] == report
+        assert client.get(f"/api/v2/runs/{run_id}/input").json()["data"] == report["case_snapshot"]
         assert client.get(f"/api/v2/runs/{run_id}").json()["data"] == run
         stream = client.get(f"/api/v2/runs/{run_id}/events?after_seq=3")
         assert [json.loads(line[6:]) for line in stream.text.splitlines() if line.startswith("data: ")] == events[3:]

@@ -3,7 +3,7 @@ import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { DecisionBadge, ErrorState, Icon, Loading, Status, dateTime, shortId } from '../ui';
 import { researchApi } from './api';
-import { inputThroughTrigger } from './run-input';
+import { useRunInput } from './run-input';
 import { AuditPanel, EvidenceDialog, InlineError, MetricsPanel, OpinionView, RoutingPanel, SafetyPanel, WorkflowPanel, roleNames, stageNames } from './components';
 import { CaseSources } from './data-components';
 import { CollaborationGraph } from './collaboration-graph';
@@ -43,15 +43,11 @@ function RunWorkspace({ id }: { id: string }) {
   const run = query.data;
   const stream = useResearchStream(id);
   const [evidence, setEvidence] = useState<Evidence>();
-  const caseQuery = useQuery({
-    queryKey: ['research-case', run?.case_id, run?.case_version],
-    queryFn: () => researchApi.case(run!.case_id, run!.case_version),
-    enabled: !!run,
-  });
+  const caseQuery = useRunInput(run);
   const imagingQuery = useQuery({
     queryKey: ['research-imaging', run?.case_id, run?.case_version, run?.trigger_event_id],
     queryFn: () => researchApi.imagingPipeline(run!.case_id, run!.case_version, run!.trigger_event_id),
-    enabled: !!run && view === 'input',
+    enabled: caseQuery.isSuccess && view === 'input',
   });
   const stop = useMutation({
     mutationFn: () => researchApi.cancel(id),
@@ -76,7 +72,7 @@ function RunWorkspace({ id }: { id: string }) {
   if (query.isPending) return <Loading />;
   if (query.isError) return <ErrorState error={query.error} retry={() => void query.refetch()} />;
   if (!run) return null;
-  const frozen = caseQuery.data && inputThroughTrigger(caseQuery.data, run.trigger_event_id);
+  const frozen = caseQuery.isSuccess ? caseQuery.data : undefined;
   const trigger = frozen?.timeline.at(-1);
   const caseParams = new URLSearchParams({ version: String(run.case_version), trigger: run.trigger_event_id });
   const isDone = terminal(run.status);
@@ -165,7 +161,7 @@ function RunWorkspace({ id }: { id: string }) {
       </> : <ErrorState error={caseQuery.error ?? new Error('此病例版本中找不到运行记录的触发事件。')} retry={() => void caseQuery.refetch()} />)}
       {view === 'audit' && <><AuditPanel events={stream.events} runId={id} connection={stream.connection} reconnect={stream.reconnect} /><WorkflowPanel run={run} /><MetricsPanel metrics={run.metrics} mode={run.mode} /></>}
     </TabPanelTransition>
-    {evidence && <EvidenceDialog evidence={evidence} researchCase={frozen} onClose={() => setEvidence(undefined)} />}
+    {evidence && <EvidenceDialog evidence={evidence} researchCase={frozen} inputError={caseQuery.error} onClose={() => setEvidence(undefined)} />}
   </div>;
 }
 

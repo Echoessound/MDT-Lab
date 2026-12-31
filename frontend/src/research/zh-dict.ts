@@ -14,6 +14,8 @@ export const factLabelsZh: Record<string, string> = {
   follow_up_complete: '随访资料齐备',
   follow_up_record: '随访观察记录',
   progression_confirmed: '疾病进展已确认',
+  progression_assessment: '进展评估记录',
+  progression_status: '进展记录状态',
   progression_event_received: '收到进展复核触发',
   observation_reviewed: '临床观察已审阅',
   disease_label: '疾病诊断标签',
@@ -52,10 +54,10 @@ export const factLabelsZh: Record<string, string> = {
 };
 
 export function factKeyLabel(key: string): string {
-  if (factLabelsZh[key]) return factLabelsZh[key];
+  if (Object.hasOwn(factLabelsZh, key)) return factLabelsZh[key];
   if (key.endsWith('_missing_reason')) {
     const base = key.replace(/_missing_reason$/, '');
-    return `${factLabelsZh[base] ?? base}（缺失原因）`;
+    return `${Object.hasOwn(factLabelsZh, base) ? factLabelsZh[base] : base}（缺失原因）`;
   }
   return key;
 }
@@ -100,12 +102,12 @@ const valueTranslations: Record<string, string> = {
 
 export function formatFactValue(value: unknown): string {
   if (value === null || value === undefined) return '未记录';
-  if (value === true) return '是（已确认）';
-  if (value === false) return '否（待补齐）';
+  // A recorded boolean is not a missingness decision or an audit result.
+  if (typeof value === 'boolean') return value ? '是' : '否';
   if (typeof value === 'number') return String(value);
   const text = String(value).trim();
-  const translated = valueTranslations[text.toLowerCase()];
-  return translated ?? text;
+  const key = text.toLowerCase();
+  return Object.hasOwn(valueTranslations, key) ? valueTranslations[key] : text;
 }
 
 export const sourceNamesZh: Record<string, string> = {
@@ -120,7 +122,7 @@ export const sourceNamesZh: Record<string, string> = {
 };
 
 export function sourceNameLabel(name: string): string {
-  return sourceNamesZh[name] ?? name;
+  return Object.hasOwn(sourceNamesZh, name) ? sourceNamesZh[name] : name;
 }
 
 export const safetyCheckLabelsZh: Record<string, string> = {

@@ -3,7 +3,7 @@ import { useQuery } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
 import { DecisionBadge, Icon, Status } from '../ui';
 import { researchApi } from './api';
-import { inputThroughTrigger } from './run-input';
+import { useRunInput } from './run-input';
 import { EvidenceButtons, InlineError, OpinionView, SafetyPanel, roleNames } from './components';
 import type { Evidence, ResearchCase, Role, Run } from './schemas';
 import {
@@ -24,26 +24,22 @@ type GraphProps = { run: Run; onEvidence: EvidenceHandler };
 const gateState = { passed: '核验通过', needs_information: '资料待补', blocked: '门控阻断' };
 
 function InputInspector({ run }: { run: Run }) {
-  const source = useQuery({
-    queryKey: ['research-case', run.case_id, run.case_version],
-    queryFn: () => researchApi.case(run.case_id, run.case_version),
-  });
+  const source = useRunInput(run);
   return <>
     <div className="inspector-title"><h3>冻结病程输入快照</h3>
       <Link className="text-link" to={`/research/cases/${encodeURIComponent(run.case_id)}?version=${run.case_version}&trigger=${encodeURIComponent(run.trigger_event_id)}&view=sources`}>查看数据来源与溯源 <Icon name="arrow" size={13} /></Link>
     </div>
     {source.isPending ? <p role="status">正在读取 v{run.case_version} 病例资料…</p> : source.isError ?
-      <InlineError error={source.error} /> : <InputFields source={source.data} run={run} />}
+      <InlineError error={source.error} /> : <InputFields source={source.data} />}
   </>;
 }
 
-function InputFields({ source, run }: { source: ResearchCase; run: Run }) {
-  const input = inputThroughTrigger(source, run.trigger_event_id);
-  const trigger = input?.timeline.at(-1);
+function InputFields({ source }: { source: ResearchCase }) {
+  const trigger = source.timeline.at(-1)!;
   return <dl className="inspector-values">
     <div><dt>锁定病例版本</dt><dd><code>{source.case_id}</code> · 版本 v{source.version}</dd></div>
-    <div><dt>触发截点事件</dt><dd>{trigger ? `${trigger.occurred_at} · ${trigger.title}（${trigger.event_id}）` : run.trigger_event_id}</dd></div>
-    <div><dt>可见病程边界</dt><dd>{input ? `纳入截点前 ${input.timeline.length} 条事件 · 共 ${input.timeline.reduce((count, event) => count + Object.keys(event.facts).length, 0)} 项结构化临床事实` : '无法定位触发事件'}</dd></div>
+    <div><dt>触发截点事件</dt><dd>{trigger.occurred_at} · {trigger.title}（{trigger.event_id}）</dd></div>
+    <div><dt>可见病程边界</dt><dd>截至本次触发共 {source.timeline.length} 条事件 · {source.timeline.reduce((count, event) => count + Object.keys(event.facts).length, 0)} 项结构化事实</dd></div>
     <div><dt>数据来源声明</dt><dd>{source.provenance.map(item => <span key={item.source_name}>{sourceNameLabel(item.source_name)}（版本 {item.dataset_version}）</span>)}</dd></div>
   </dl>;
 }

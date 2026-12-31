@@ -81,6 +81,7 @@ def test_tcia_preview_import_agents_report_and_restart(tmp_path):
         report = client.get(f'/api/v2/runs/{run_id}/report').json()['data']
         assert len(report['case_snapshot']['timeline']) == 1
         assert report['case_snapshot']['unplaced_records'] == []
+        assert client.get(f'/api/v2/runs/{run_id}/input').json()['data'] == report['case_snapshot']
         assert 'Adenocarcinoma' not in json.dumps(report)
         assert report['final_decision'] == 'NEED_MORE_INFORMATION'
         assert all(ref['artifact_sha256'] == item['artifact_sha256'] and ref['source_record_locator'] and ref['source_field'] for ref in report['evidence_registry'])

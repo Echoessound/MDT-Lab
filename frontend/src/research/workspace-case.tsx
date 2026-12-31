@@ -378,6 +378,7 @@ function CaseWorkspace({ id }: { id: string }) {
               caseId={id}
               version={item.version}
               triggerEventId={effectiveTrigger.event_id}
+              isPinned={Boolean(pinnedTrigger)}
               isLatestVersion={current}
               onEnriched={onSaved}
             />

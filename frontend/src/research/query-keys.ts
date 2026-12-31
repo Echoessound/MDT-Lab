@@ -19,6 +19,7 @@ export const researchKeys = {
   attachments: (id: string, eventId?: string) => ['research-attachments', id, eventId ?? 'all'] as const,
   runs: ['research-runs'] as const,
   runDetail: (runId: string) => ['research-run', runId] as const,
+  runInput: (runId: string) => ['research-run-input', runId] as const,
   report: (runId: string) => ['research-report', runId] as const,
   temporalAudit: (runId: string) => ['research-temporal-audit', runId] as const,
   consensusMetrics: (runId: string) => ['research-consensus-metrics', runId] as const,

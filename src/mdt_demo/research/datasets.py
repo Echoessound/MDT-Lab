@@ -119,8 +119,8 @@ DATA_CAPABILITIES = [
         "title": "真实医学影像与检查附件（DICOM / 断层图 / 报告 PDF）",
         "formats": [".dcm (DICOM Part 10)", ".png / .jpg / .webp", ".pdf"],
         "processing": "魔数校验 + 内容寻址落盘 (SHA-256) → 纯 Python 解析真实 DICOM 显式/隐式 VR 头标签（模态、层厚、矩阵、窗宽窗位）或光栅图像真实像素尺寸，不凭空伪造任何测量数值。",
-        "temporal_guard": "解析 DICOM 时强制剥离/跳过 0x0010 组患者身份隐私标签（姓名、ID、生日），实现端到端去标识与证据绑定。",
-        "status": "已落地（事件级实时上传、去标识解析与窗位可视化检视）",
+        "temporal_guard": "请预先对文件及文件名去标识。DICOM 解析跳过 0x0010 组，原文件按上传内容保存。附件无版本快照，不进入运行输入。",
+        "status": "已落地（事件级附件、技术元数据与光栅图像预览）",
     },
     {
         "modality_id": "clinical_free_text",

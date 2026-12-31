@@ -30,21 +30,48 @@ export function RoutingPanel({ routing }: { routing: Routing }) {
   </section>;
 }
 
-export function EvidenceDialog({ evidence, researchCase, onClose }: { evidence: Evidence; researchCase?: ResearchCase; onClose: () => void }) {
-  const event = researchCase?.timeline.find(item => item.event_id === evidence.event_id);
-  return <Modal title="证据溯源与原始临床事实" onClose={onClose}><span className="pill soft">{evidence.synthetic ? '合成研究事实' : '公开队列原始事实'}</span><dl className="detail-list">
+export function EvidenceDialog({ evidence, researchCase, inputError, onClose }: {
+  evidence: Evidence; researchCase?: ResearchCase; inputError?: unknown; onClose: () => void;
+}) {
+  const title = '证据溯源与字段原值';
+  if (inputError || !researchCase) {
+    return <Modal title={title} onClose={onClose}>{inputError
+      ? <InlineError error={inputError} /> : <p role="status">正在核对冻结资料…</p>}</Modal>;
+  }
+  const event = researchCase.timeline.find(item => item.event_id === evidence.event_id);
+  const source = researchCase.provenance.find(item => item.source_name === event?.source);
+  if (!event || !source || evidence.evidence_id !== `${event.event_id}:${evidence.fact_key}` ||
+      !Object.hasOwn(event.facts, evidence.fact_key) || event.facts[evidence.fact_key] !== evidence.value ||
+      evidence.source_name !== event.source || evidence.source_record_id !== event.source_record_id ||
+      evidence.dataset_version !== source.dataset_version || evidence.synthetic !== source.synthetic ||
+      (evidence.source_field != null && evidence.source_field !== event.source_fields[evidence.fact_key]) ||
+      (evidence.source_record_locator != null && evidence.source_record_locator !== event.source_record_locator) ||
+      (evidence.artifact_sha256 != null && evidence.artifact_sha256 !== source.artifact_sha256)) {
+    return <Modal title={title} onClose={onClose}>
+      <p role="alert">该引用与本次冻结资料不一致，请对照报告中的独立时序审计核查。</p>
+    </Modal>;
+  }
+  return <Modal title={title} onClose={onClose}><span className="pill soft">{evidence.synthetic ? '合成研究事实' : '公开队列记录'}</span><dl className="detail-list">
     <div><dt>证据唯一编号</dt><dd><code>{evidence.evidence_id}</code></dd></div>
-    <div><dt>临床事实语义</dt><dd><strong>{factKeyLabel(evidence.fact_key)}</strong> = {formatFactValue(evidence.value)} <small className="muted">（字段名：<code>{evidence.fact_key}</code>）</small></dd></div>
-    <div><dt>冻结病例快照</dt><dd>{researchCase ? `${researchCase.case_id} · 版本 v${researchCase.version}` : '取自本次报告冻结快照'}</dd></div>
-    <div><dt>所属病程事件</dt><dd>{event ? `${event.occurred_at} · ${event.title}（${event.event_id}）` : evidence.event_id}</dd></div>
-    <div><dt>数据来源与版本</dt><dd>{sourceNameLabel(evidence.source_name)}（{evidence.dataset_version}）<br />原始记录号：{evidence.source_record_id ?? '本地合成记录'}</dd></div>
+    <div><dt>字段取值</dt><dd><strong>{factKeyLabel(evidence.fact_key)}</strong> = {formatFactValue(evidence.value)}
+      <br /><code>{evidence.fact_key} = {JSON.stringify(evidence.value)}</code></dd></div>
+    <div><dt>冻结病例快照</dt><dd>{researchCase.case_id} · 版本 v{researchCase.version} · 截点 {researchCase.timeline.at(-1)?.event_id}</dd></div>
+    <div><dt>所属病程事件</dt><dd>{event.occurred_at} · {event.title}（{event.event_id}）</dd></div>
+    <div><dt>数据来源与版本</dt><dd>{sourceNameLabel(evidence.source_name)}（{evidence.dataset_version}）<br />原始记录号：{evidence.source_record_id ?? '未记录'}</dd></div>
     {evidence.source_record_locator && <div><dt>源文件定位符</dt><dd><code>{evidence.source_record_locator}</code>{evidence.source_field ? ` · 源列：${evidence.source_field}` : ''}</dd></div>}
     {evidence.artifact_sha256 && <div><dt>数据校验指纹 (SHA-256)</dt><dd className="source-hash">{evidence.artifact_sha256}</dd></div>}
-  </dl><p className="subtle-note">证据门控已核验该引用与冻结输入快照完全一致，未引用截点后未来信息。</p></Modal>;
+  </dl><p className="subtle-note">此处显示该条记录的取值。请在评议报告中查看缺件、来源冲突和独立时序审计结果。</p></Modal>;
 }
 
 export function EvidenceButtons({ evidence, onSelect }: { evidence: Evidence[]; onSelect: (value: Evidence) => void }) {
-  return <div className="research-evidence-list">{evidence.map(item => <button className="evidence-chip" key={item.evidence_id} onClick={() => onSelect(item)} aria-label={`查看证据 ${item.evidence_id}`} title={`${factKeyLabel(item.fact_key)}: ${formatFactValue(item.value)}`}>{item.event_id} · {factKeyLabel(item.fact_key)}<Icon name="arrow" size={12} /></button>)}</div>;
+  return <div className="research-evidence-list">{evidence.map(item => {
+    const value = formatFactValue(item.value);
+    const flag = typeof item.value === 'boolean' ? ` = ${value}` : '';
+    return <button className="evidence-chip" key={item.evidence_id} onClick={() => onSelect(item)}
+      aria-label={`查看证据 ${item.evidence_id}${flag}`} title={`${factKeyLabel(item.fact_key)} = ${value}`}>
+      {item.event_id} · {factKeyLabel(item.fact_key)}{flag}<Icon name="arrow" size={12} />
+    </button>;
+  })}</div>;
 }
 
 export function OpinionView({ opinion, onEvidence }: { opinion: Opinion; onEvidence: (value: Evidence) => void }) {

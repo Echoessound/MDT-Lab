@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import contract from '../../tests/fixtures/dataset-contract.json';
-import { inputThroughTrigger } from './run-input';
+import { checkedRunInput } from './run-input';
 import { caseSchema, datasetCatalogSchema, importBatchSchema, importPreviewSchema, reportSchema, runSchema } from './schemas';
 
 describe('external dataset API to agent workspace contract', () => {
@@ -19,11 +19,17 @@ describe('external dataset API to agent workspace contract', () => {
       'msk_chord_zip', 'nlst_idc_zip', 'research_json', 'synthea_csv', 'tcga_cbioportal_tsv', 'tcia_nsclc_csv',
     ]);
   });
-  it('renders the same frozen input in the console as in the saved report', () => {
+  it('accepts the frozen run input and rejects a full case, unplaced rows or a different binding', () => {
+    const run = runSchema.parse(contract.run);
     const source = caseSchema.parse(contract.case);
-    const report = reportSchema.parse(contract.report);
-    expect(inputThroughTrigger(source, report.trigger_event_id)).toEqual(report.case_snapshot);
-    expect(inputThroughTrigger(source, 'absent')).toBeUndefined();
+    const input = reportSchema.parse(contract.report).case_snapshot;
+    expect(checkedRunInput(input, run)).toBe(input);
+    for (const item of [source, { ...input, unplaced_records: source.unplaced_records },
+      { ...input, case_id: 'OTHER' }, { ...input, version: 2 }, { ...input, timeline: [] },
+      { ...input, timeline: [...input.timeline, ...input.timeline] }]) {
+      expect(() => checkedRunInput(item, run)).toThrow('冻结资料');
+    }
+    expect(() => checkedRunInput(input, { ...run, trigger_event_id: 'absent' })).toThrow('触发截点');
     expect(source.unplaced_records).toHaveLength(2);
   });
   it('carries frozen evidence from imported data through agents and reports', () => {

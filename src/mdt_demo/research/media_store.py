@@ -1,7 +1,7 @@
 """Content-addressed storage and honest binary metadata extraction for real medical attachments.
 
-Supports raster medical slices (PNG/JPEG/WebP), DICOM Part 10 (.dcm) with PII group 0x0010
-stripping, and clinical PDF reports. Never fabricates measurements or synthetic pixels.
+Supports raster images, DICOM Part 10 and PDFs. Metadata extraction skips group 0x0010.
+Original files remain unchanged and must be de-identified before upload.
 """
 
 from __future__ import annotations
@@ -185,11 +185,11 @@ def _parse_dicom(raw: bytes) -> dict:
 
         if length == 0xFFFFFFFF or pos + length > len(raw):
             break
-        value_bytes = raw[pos:pos + length]
+        start = pos
         pos += length
         total_tags_scanned += 1
 
-        # Strictly strip / never record patient identity tags in group 0x0010
+        # Do not even slice identity values out of the original payload.
         if group == 0x0010:
             pii_tags_skipped += 1
             continue
@@ -197,6 +197,7 @@ def _parse_dicom(raw: bytes) -> dict:
         field_name = _DICOM_SAFE_TAGS.get((group, element))
         if not field_name:
             continue
+        value_bytes = raw[start:pos]
 
         if (group, element) in {(0x0028, 0x0010), (0x0028, 0x0011)} and len(value_bytes) >= 2:
             extracted[field_name] = struct.unpack("<H", value_bytes[:2])[0]

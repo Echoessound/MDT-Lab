@@ -27,6 +27,7 @@
 | POST | `/runs` | 创建运行并立即返回快照，202 |
 | GET | `/runs` | 最近 100 条运行快照 |
 | GET | `/runs/{run_id}` | 权威状态、角色、进度、门控与最后序号 |
+| GET | `/runs/{run_id}/input` | 仅返回经原请求、原版本与保存输入核验的冻结病例。运行中和取消后均可读取。 |
 | POST | `/runs/{run_id}/cancel` | 请求边界取消；结束或报告已保存时为 409 |
 | POST | `/runs/{run_id}/rerun` | 重用病例版本、触发事件和运行选项，新 ID 与 `source_run_id`，202 |
 | GET | `/runs/{run_id}/report` | 已保存报告；尚无报告为 409 |
@@ -130,6 +131,10 @@ PUT 请求字段为 `provider`、`base_url`、`model`、`api_key`、`timeout_sec
 | Report | 冻结病例、路由、证据注册表、初始/最终意见、讨论记录、初始/未解决分歧、门控、指标与最终标签 |
 
 证据 ID 格式为 `event_id:fact_key`。断言 `claims` 必须引用已注册 ID，事实键、值和类型必须匹配；不能把字符串 `"true"` 或数字 `1` 当作布尔 `true`。证据来自冻结上下文，未来事件不允许被引用。
+
+运行详情、协同中心和协作图通过 `GET /api/v2/runs/{run_id}/input` 获取运行输入。服务端核对保存请求与运行状态，读取原病例版本并检查登记可见性，调用 `freeze_context` 后独立复查事件范围。返回的 `data` 是截至触发事件的病例，`unplaced_records` 为空。旧库若保存完整病例，只有与原版本相符时才可返回重建的前缀。读取不会修改原库。运行或原版本不存在返回 404，绑定、时序或保存内容核对失败返回 409 `RUN_INPUT_UNVERIFIED`。页面不回退到完整病例。历史报告仍按原件读取，独立时序审计另查 `/runs/{run_id}/temporal-audit`。
+
+附件按病例与事件挂载，缺少版本快照，只有最新版本的全病程视图提供附件管理。请预先去除文件名、文件内容及图像中可识别个人的信息。DICOM 元数据解析跳过 0x0010 组，原文件按上传字节保存，下载时保持原样。
 
 最终标签仍为 `READY_FOR_REVIEW`、`NEED_MORE_INFORMATION`、`DEFER_DECISION`，只表示资料审阅流程。角色置信等级不是经过校准的医学可靠性概率。
 

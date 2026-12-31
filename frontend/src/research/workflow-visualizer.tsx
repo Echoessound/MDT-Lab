@@ -9,10 +9,9 @@ import { factKeyLabel, sourceNameLabel } from './zh-dict';
 
 type RealImageFilter = 'normal' | 'lung' | 'mediastinal' | 'invert';
 
-function RealAttachmentPanel({ caseId, eventId, allowUpload }: {
+function RealAttachmentPanel({ caseId, eventId }: {
   caseId: string;
   eventId: string;
-  allowUpload?: boolean;
 }) {
   const client = useQueryClient();
   const fileRef = useRef<HTMLInputElement>(null);
@@ -55,23 +54,15 @@ function RealAttachmentPanel({ caseId, eventId, allowUpload }: {
             <small>
               {String(meta.format ?? item.kind.toUpperCase())} · {(item.byte_count / 1024).toFixed(1)} KB
               {meta.width && meta.height ? ` · 真实尺寸 ${meta.width} × ${meta.height} px` : ''}
-              {piiSkipped > 0 ? ` · 已安全剥离 ${piiSkipped} 项 0x0010 患者隐私标签` : ''}
+              {piiSkipped > 0 ? ` · 解析时跳过 ${piiSkipped} 项 0x0010 标签` : ''}
             </small>
           </div>
           <div className="button-group">
             <a className="workspace-tool" href={contentUrl} target="_blank" rel="noreferrer">
               <Icon name="download" size={13} />原始文件
             </a>
-            {allowUpload && (
-              <button
-                type="button"
-                className="workspace-tool"
-                disabled={remove.isPending}
-                onClick={() => remove.mutate(item.attachment_id)}
-              >
-                移除
-              </button>
-            )}
+            <button type="button" className="workspace-tool" disabled={remove.isPending}
+              onClick={() => remove.mutate(item.attachment_id)}>移除</button>
           </div>
         </div>
 
@@ -118,25 +109,23 @@ function RealAttachmentPanel({ caseId, eventId, allowUpload }: {
       <div className="real-attachment-bar">
         <div>
           <h3>真实医学影像与检查附件（已挂载 {attachments.length} 份）</h3>
-          <p className="muted">支持真实 DICOM (.dcm，自动剥离 0x0010 患者隐私标签)、断层图像 (.png/.jpg/.webp) 或检查报告 (.pdf)；仅展示文件真实解析头信息，不虚构任何测量值。</p>
+          <p className="muted">只上传已去标识的研究文件，文件名也需去标识。DICOM 解析跳过 0x0010 身份标签，原文件仍按上传内容保存。附件独立于运行快照。</p>
         </div>
-        {allowUpload && (
-          <label className="button secondary real-upload-btn">
-            <Icon name="download" size={14} />
-            {upload.isPending ? '正在校验并解析…' : '挂载真实影像 / DICOM'}
-            <input
-              ref={fileRef}
-              type="file"
-              accept=".png,.jpg,.jpeg,.webp,.dcm,.pdf"
-              hidden
-              disabled={upload.isPending}
-              onChange={e => {
-                const f = e.target.files?.[0];
-                if (f) upload.mutate(f);
-              }}
-            />
-          </label>
-        )}
+        <label className="button secondary real-upload-btn">
+          <Icon name="download" size={14} />
+          {upload.isPending ? '正在校验并解析…' : '挂载影像或报告'}
+          <input
+            ref={fileRef}
+            type="file"
+            accept=".png,.jpg,.jpeg,.webp,.dcm,.pdf"
+            hidden
+            disabled={upload.isPending}
+            onChange={e => {
+              const f = e.target.files?.[0];
+              if (f) upload.mutate(f);
+            }}
+          />
+        </label>
       </div>
       <InlineError error={upload.error || remove.error || listQuery.error} />
       {attachments.length > 0 && (
@@ -146,7 +135,7 @@ function RealAttachmentPanel({ caseId, eventId, allowUpload }: {
   );
 }
 
-export function MedicalImagingWorkbench({ imaging, allowUpload = false }: { imaging: ImagingPipeline; allowUpload?: boolean }) {
+export function MedicalImagingWorkbench({ imaging, liveAttachments = false }: { imaging: ImagingPipeline; liveAttachments?: boolean }) {
   const [selectedId, setSelectedId] = useState('');
   const study = imaging.studies.find(item => item.study_id === selectedId) ?? imaging.studies[0];
   if (!study) {
@@ -208,7 +197,9 @@ export function MedicalImagingWorkbench({ imaging, allowUpload = false }: { imag
           {study.artifact_sha256 && <div><dt>文件指纹 SHA-256</dt><dd><code>{study.artifact_sha256}</code></dd></div>}
         </dl>
       </details>
-      <RealAttachmentPanel caseId={imaging.case_id} eventId={study.event_id} allowUpload={allowUpload} />
+      {liveAttachments
+        ? <RealAttachmentPanel caseId={imaging.case_id} eventId={study.event_id} />
+        : <p className="subtle-note">附件没有历史快照。请在最新版本的全病程视图中查看当前附件。</p>}
     </section>
   );
 }
@@ -457,12 +448,14 @@ export function CaseWorkflowAndImagingSection({
   caseId,
   version,
   triggerEventId,
+  isPinned,
   isLatestVersion,
   onEnriched,
 }: {
   caseId: string;
   version: number;
   triggerEventId: string;
+  isPinned: boolean;
   isLatestVersion: boolean;
   onEnriched?: (updated: ResearchCase) => void;
 }) {
@@ -481,6 +474,7 @@ export function CaseWorkflowAndImagingSection({
   const dynamicsQuery = useQuery({
     queryKey: ['research-longitudinal-dynamics', caseId, version],
     queryFn: () => researchApi.longitudinalDynamics(caseId, version),
+    enabled: !isPinned,
   });
 
   if (planQuery.isPending || imagingQuery.isPending || ablationQuery.isPending) {
@@ -497,8 +491,8 @@ export function CaseWorkflowAndImagingSection({
         isLatestVersion={isLatestVersion}
         onEnriched={onEnriched}
       />
-      {dynamicsQuery.data && <LongitudinalDynamicsSection dynamics={dynamicsQuery.data} />}
-      <MedicalImagingWorkbench imaging={imagingQuery.data} allowUpload={isLatestVersion} />
+      {!isPinned && dynamicsQuery.data && <LongitudinalDynamicsSection dynamics={dynamicsQuery.data} />}
+      <MedicalImagingWorkbench imaging={imagingQuery.data} liveAttachments={isLatestVersion && !isPinned} />
       <AblationExperimentMatrix matrix={ablationQuery.data} />
     </div>
   );

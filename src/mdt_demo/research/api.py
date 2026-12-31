@@ -269,6 +269,11 @@ def run_detail(run_id: str, request: Request):
     return {"data": request.app.state.research.run(run_id)}
 
 
+@router.get("/runs/{run_id}/input")
+def run_input(run_id: str, request: Request):
+    return {"data": request.app.state.research.frozen_run_input(run_id)}
+
+
 @router.post("/runs/{run_id}/cancel")
 def cancel(run_id: str, request: Request):
     return {"data": request.app.state.research.cancel(run_id)}

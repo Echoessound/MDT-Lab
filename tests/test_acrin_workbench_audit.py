@@ -100,6 +100,9 @@ def test_historical_registration_failure_is_repeatable_and_never_repairs_history
         assert _get_audit(reopened, LEGACY) == result
         assert reopened.get(f"/api/v2/runs/{LEGACY}/report").json()["data"] == report
         if defect in ("before", "before_same_day", "unverifiable"):
+            result = reopened.get(f"/api/v2/runs/{LEGACY}/input")
+            assert result.status_code == 409 and "patient" not in result.text
+            assert result.json()["error"]["code"] == "RUN_INPUT_UNVERIFIED"
             response = reopened.post(f"/api/v2/runs/{LEGACY}/rerun")
             assert response.status_code == 422
             assert response.json()["error"]["code"] == "REGISTRATION_NOT_VISIBLE"
